@@ -1045,7 +1045,11 @@ ErrorOr<basic_file_status> directory_entry::status() const {
 // FreeBSD optionally provides /proc/self/fd, but it is incompatible with
 // Linux. The thing to use is realpath.
 //
-#if !defined(__FreeBSD__) && !defined(__OpenBSD__)
+// WASI has no /proc/self/fd to read links from, so the probe could only fail,
+// and a host that records the paths a process reads counts the probe itself
+// as a read of a path outside the process's inputs. Use realpath there too.
+//
+#if !defined(__FreeBSD__) && !defined(__OpenBSD__) && !defined(__wasi__)
 #define TRY_PROC_SELF_FD
 #endif
 
