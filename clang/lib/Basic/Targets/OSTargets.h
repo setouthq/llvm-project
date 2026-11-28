@@ -988,7 +988,8 @@ public:
   using WebAssemblyOSTargetInfo<Target>::WebAssemblyOSTargetInfo;
 };
 
-// WALI target
+// WebAssembly Linux targets: WALI (wasm32-linux-muslwali) and the other
+// wasm32 Linux triples, such as wasm32-unknown-linux-musl.
 template <typename Target>
 class LLVM_LIBRARY_VISIBILITY WALITargetInfo
     : public WebAssemblyOSTargetInfo<Target> {
@@ -998,7 +999,10 @@ class LLVM_LIBRARY_VISIBILITY WALITargetInfo
     // Linux defines; list based off of gcc output
     DefineStd(Builder, "unix", Opts);
     DefineStd(Builder, "linux", Opts);
-    Builder.defineMacro("__wali__");
+    // __wali__ names WALI's ABI (its import set and 64-bit long), so only
+    // WALI's own environment defines it.
+    if (Triple.isWALI())
+      Builder.defineMacro("__wali__");
   }
 
 public:

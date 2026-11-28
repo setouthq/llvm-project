@@ -304,6 +304,32 @@
 // LINK_WALI_BASIC: "-cc1" {{.*}} "-o" "[[temp:[^"]*]]"
 // LINK_WALI_BASIC: wasm-ld{{.*}}" "-L/foo/lib/wasm32-linux-muslwali" "crt1.o" "[[temp]]" "-lc" "{{.*[/\\]}}libclang_rt.builtins.a" "-o" "a.out"
 
+// Basic `wasm32-unknown-linux-musl` compile-link test: like WALI, the
+// WebAssembly toolchain links it with wasm-ld (the GNU Linux toolchain has no
+// wasm linker), and the sysroot is laid out by the multiarch triple.
+
+// RUN: %clang -### --target=wasm32-unknown-linux-musl --sysroot=/foo %s 2>&1 \
+// RUN:   | FileCheck -check-prefix=LINK_LINUX_MUSL_BASIC %s
+// LINK_LINUX_MUSL_BASIC: "-cc1" "-triple" "wasm32-unknown-linux-musl" {{.*}} "-o" "[[temp:[^"]*]]"
+// LINK_LINUX_MUSL_BASIC: wasm-ld{{.*}}" "-L/foo/lib/wasm32-linux-musl" "crt1.o" "[[temp]]" "-lc" "{{.*[/\\]}}libclang_rt.builtins.a" "-o" "a.out"
+
+// Its headers come from the multiarch directory first, as for WASI.
+
+// RUN: %clang -### --target=wasm32-unknown-linux-musl --sysroot=/foo -c %s 2>&1 \
+// RUN:   | FileCheck -check-prefix=COMPILE_LINUX_MUSL %s
+// COMPILE_LINUX_MUSL: "-cc1" "-triple" "wasm32-unknown-linux-musl"
+// COMPILE_LINUX_MUSL-SAME: "-internal-isystem" "/foo/include/wasm32-linux-musl" "-internal-isystem" "/foo/include"
+
+// The WebAssembly toolchain's defaults hold for it too: no position-independent
+// code and no host include directories (the GNU Linux toolchain would default a
+// musl target to PIE and search /usr/local/include and /usr/include).
+
+// RUN: %clang -### --target=wasm32-unknown-linux-musl -c %s 2>&1 \
+// RUN:   | FileCheck -check-prefix=CODEGEN_LINUX_MUSL %s
+// CODEGEN_LINUX_MUSL: "-cc1" "-triple" "wasm32-unknown-linux-musl"
+// CODEGEN_LINUX_MUSL-NOT: "-pic-level"
+// CODEGEN_LINUX_MUSL-NOT: "/usr/include"
+
 // Test that `wasm32-wasip3` passes `--cooperative-threading` to the linker.
 
 // RUN: %clang -### --target=wasm32-wasip3 -fuse-ld=lld %s --sysroot /foo 2>&1 \

@@ -7162,7 +7162,11 @@ const ToolChain &Driver::getToolChain(const ArgList &Args,
         TC = std::make_unique<toolchains::VEToolChain>(*this, Target, Args);
       else if (Target.isOHOSFamily())
         TC = std::make_unique<toolchains::OHOS>(*this, Target, Args);
-      else if (Target.isWALI())
+      // Every WebAssembly Linux triple (WALI's wasm32-linux-muslwali, and
+      // wasm32-unknown-linux-musl for the ABI whose system calls go through
+      // one import) links with wasm-ld. The GNU Linux toolchain knows no
+      // wasm linker emulation and refuses the link ("unknown target triple").
+      else if (Target.isWasm())
         TC = std::make_unique<toolchains::WebAssembly>(*this, Target, Args);
       else if (Target.isLFI())
         TC = std::make_unique<toolchains::LFILinux>(*this, Target, Args);
