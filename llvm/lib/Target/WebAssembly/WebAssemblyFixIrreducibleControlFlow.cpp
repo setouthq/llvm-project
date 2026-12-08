@@ -494,6 +494,29 @@ bool WebAssemblyFixIrreducibleControlFlow::processRegion(
         Changed = true;
         break;
       }
+
+      // A reducible loop whose only entry is an EH pad: the unwind edges into
+      // it from inside the loop are backedges to the header, and CFGStackify
+      // cannot express them (the pad's try_table ends before the pad, so a
+      // throw after the pad cannot reach it). Give each such edge a clone of
+      // the pad, so the loop is entered at a normal block. Skipped when an
+      // in-loop predecessor is itself an EH pad.
+      if (LoopEntry->isEHPad()) {
+        bool HasInLoopPred = false, HasEHPadPred = false;
+        const unsigned EntrySCC = Graph.getSCCId(LoopEntry);
+        for (MachineBasicBlock *Pred : LoopEntry->predecessors()) {
+          if (!Blocks.count(Pred) || Graph.getSCCId(Pred) != EntrySCC)
+            continue;
+          HasInLoopPred = true;
+          HasEHPadPred |= Pred->isEHPad();
+        }
+        if (HasInLoopPred && !HasEHPadPred) {
+          cloneEHPadEntriesForBackedges(MutualLoopEntries, Blocks, MF, Graph);
+          FoundIrreducibility = true;
+          Changed = true;
+          break;
+        }
+      }
     }
 
     // Only go on to actually process the inner loops when we are done
