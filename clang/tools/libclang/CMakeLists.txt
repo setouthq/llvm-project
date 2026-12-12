@@ -85,6 +85,17 @@ endif ()
 option(LIBCLANG_BUILD_STATIC
   "Build libclang as a static library (in addition to a shared one)" OFF)
 
+# WASI hosts: libclang is linked statically into the program that uses it and
+# finds no path for itself there (no dladdr, no executable path), so
+# CIndexer.cpp derives clang's resource dir from this prefix when
+# LIBCLANG_RESOURCE_DIR is unset. Empty (the default) keeps the fatal error.
+set(LIBCLANG_WASI_INSTALL_PREFIX "" CACHE STRING
+  "WASI hosts: install prefix of the clang whose resource dir libclang uses when LIBCLANG_RESOURCE_DIR is unset")
+if(LIBCLANG_WASI_INSTALL_PREFIX)
+  set_property(SOURCE CIndexer.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+    "LIBCLANG_WASI_INSTALL_PREFIX=\"${LIBCLANG_WASI_INSTALL_PREFIX}\"")
+endif()
+
 set(LLVM_EXPORTED_SYMBOL_FILE ${CMAKE_CURRENT_BINARY_DIR}/libclang-generic.exports)
 set(LIBCLANG_VERSION_SCRIPT_FILE ${CMAKE_CURRENT_SOURCE_DIR}/libclang.map)
 

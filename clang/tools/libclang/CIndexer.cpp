@@ -105,6 +105,16 @@ const std::string &CIndexer::getClangResourcesPath() {
       return ResourcesPath;
     }
   }
+#if defined(LIBCLANG_WASI_INSTALL_PREFIX)
+  // A WASI host has neither dladdr nor a path for the running program, and
+  // libclang is linked statically into that program (a cargo build script
+  // through clang-sys). The toolchain this libclang comes from installs clang
+  // under LIBCLANG_WASI_INSTALL_PREFIX, so derive the resource dir as the
+  // driver does for <prefix>/bin/clang: <prefix>/lib/clang/<major>.
+  ResourcesPath =
+      GetResourcesPath(LIBCLANG_WASI_INSTALL_PREFIX "/lib/libclang.a");
+  return ResourcesPath;
+#endif
 #endif
 
   SmallString<128> LibClangPath;
