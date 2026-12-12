@@ -18,6 +18,7 @@
 #include "llvm/Object/ELFObjectFile.h"
 #include "llvm/Object/ObjectFile.h"
 #include "llvm/Object/SymbolSize.h"
+#include "llvm/Object/Wasm.h"
 #include "llvm/Support/Casting.h"
 #include "llvm/Support/DataExtractor.h"
 #include "llvm/TargetParser/Triple.h"
@@ -269,21 +270,41 @@ bool SymbolizableObjectFile::shouldOverrideWithSymbolTable(
          isa<DWARFContext>(DebugInfoContext.get());
 }
 
+// A function's address in the symbol table (the one nm prints) is that of its
+// body size, the LEB128 that starts the function's entry in the code section.
+// DW_AT_low_pc and the line table start after it, at the body. An address
+// inside the body size is looked up at the start of the body, so that the
+// function's own address answers as its first byte does.
+static object::SectionedAddress
+skipWasmBodySize(const WasmObjectFile &Obj,
+                 object::SectionedAddress ModuleOffset) {
+  ArrayRef<wasm::WasmFunction> Functions = Obj.functions();
+  // Functions are in code section order: the first whose body starts after
+  // the address is the only one whose body size can hold it.
+  auto It = partition_point(Functions, [&](const wasm::WasmFunction &F) {
+    return uint64_t(F.CodeSectionOffset) + F.CodeOffset <= ModuleOffset.Address;
+  });
+  if (It != Functions.end() && It->CodeSectionOffset <= ModuleOffset.Address)
+    ModuleOffset.Address = uint64_t(It->CodeSectionOffset) + It->CodeOffset;
+  return ModuleOffset;
+}
+
 object::SectionedAddress SymbolizableObjectFile::convertDwarfOffsetForWasm(
     object::SectionedAddress ModuleOffset) const {
   if (!Module->isWasm())
     return ModuleOffset;
+  const auto &Obj = cast<WasmObjectFile>(*Module);
 
   // For Wasm object files, addresses are already section-relative.
   if (Module->isRelocatableObject())
-    return ModuleOffset;
+    return skipWasmBodySize(Obj, ModuleOffset);
 
   // We are dealing with a linked Wasm file, which uses file offsets.
   for (const SectionRef &Sec : Module->sections()) {
     if (Sec.getIndex() == ModuleOffset.SectionIndex) {
       if (Sec.isText()) {
         ModuleOffset.Address -= Sec.getAddress();
-        return ModuleOffset;
+        return skipWasmBodySize(Obj, ModuleOffset);
       }
       break;
     }
