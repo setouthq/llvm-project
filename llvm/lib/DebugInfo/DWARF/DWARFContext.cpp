@@ -1739,6 +1739,54 @@ DWARFContext::getLocalsForAddress(object::SectionedAddress Address) {
   return Result;
 }
 
+/// The line of an address inside a subprogram but before every row the line
+/// table has for it: the subprogram's declaration (DW_AT_decl_file and
+/// DW_AT_decl_line), as a native function's entry address answers its opening
+/// line. On WebAssembly that address is the function's own offset (the symbol
+/// table's): its body starts with the locals declaration, and the line table
+/// starts at the first instruction. An address after one of the subprogram's
+/// rows (a gap in the table) keeps no answer.
+static bool getDeclLineBeforeFirstRow(DWARFCompileUnit *CU,
+                                      const DWARFLineTable *LineTable,
+                                      object::SectionedAddress Address,
+                                      FileLineInfoKind Kind,
+                                      DILineInfo &Result) {
+  if (!LineTable || Kind == FileLineInfoKind::None)
+    return false;
+  SmallVector<DWARFDie, 4> InlinedChain;
+  CU->getInlinedChainForAddress(Address.Address, InlinedChain);
+  // Before the first row nothing is inlined: the subprogram alone.
+  if (InlinedChain.size() != 1)
+    return false;
+  const DWARFDie &Subprogram = InlinedChain[0];
+  uint64_t LowPC, HighPC, SectionIndex;
+  if (!Subprogram.getLowAndHighPC(LowPC, HighPC, SectionIndex) ||
+      Address.Address < LowPC || Address.Address >= HighPC)
+    return false;
+  bool RowAfter = false;
+  for (const DWARFDebugLine::Sequence &Seq : LineTable->Sequences) {
+    if (Seq.SectionIndex != Address.SectionIndex &&
+        Seq.SectionIndex != object::SectionedAddress::UndefSection &&
+        Address.SectionIndex != object::SectionedAddress::UndefSection)
+      continue;
+    if (Seq.HighPC <= LowPC || Seq.LowPC >= HighPC)
+      continue;
+    if (Seq.LowPC <= Address.Address)
+      return false;
+    RowAfter = true;
+  }
+  if (!RowAfter)
+    return false;
+  std::string DeclFile = Subprogram.getDeclFile(Kind);
+  uint64_t DeclLine = Subprogram.getDeclLine();
+  if (DeclFile.empty() || !DeclLine)
+    return false;
+  Result.FileName = DeclFile;
+  Result.Line = DeclLine;
+  Result.Column = 0;
+  return true;
+}
+
 std::optional<DILineInfo>
 DWARFContext::getLineInfoForAddress(object::SectionedAddress Address,
                                     DILineInfoSpecifier Spec) {
@@ -1752,9 +1800,11 @@ DWARFContext::getLineInfoForAddress(object::SectionedAddress Address,
       Result.StartFileName, Result.StartLine, Result.StartAddress);
   if (Spec.FLIKind != FileLineInfoKind::None) {
     if (const DWARFLineTable *LineTable = getLineTableForUnit(CU)) {
-      LineTable->getFileLineInfoForAddress(
-          {Address.Address, Address.SectionIndex}, Spec.ApproximateLine,
-          CU->getCompilationDir(), Spec.FLIKind, Result);
+      if (!LineTable->getFileLineInfoForAddress(
+              {Address.Address, Address.SectionIndex}, Spec.ApproximateLine,
+              CU->getCompilationDir(), Spec.FLIKind, Result))
+        getDeclLineBeforeFirstRow(CU, LineTable, Address, Spec.FLIKind,
+                                  Result);
     }
   }
 
@@ -1875,10 +1925,13 @@ DWARFContext::getInliningInfoForAddress(object::SectionedAddress Address,
         // compile unit and fetch file/line info from it.
         LineTable = getLineTableForUnit(CU);
         // For the topmost routine, get file/line info from line table.
-        if (LineTable)
-          LineTable->getFileLineInfoForAddress(
-              {Address.Address, Address.SectionIndex}, Spec.ApproximateLine,
-              CU->getCompilationDir(), Spec.FLIKind, Frame);
+        if (LineTable &&
+            !LineTable->getFileLineInfoForAddress(
+                {Address.Address, Address.SectionIndex}, Spec.ApproximateLine,
+                CU->getCompilationDir(), Spec.FLIKind, Frame) &&
+            n == 1)
+          getDeclLineBeforeFirstRow(CU, LineTable, Address, Spec.FLIKind,
+                                    Frame);
       } else {
         // Otherwise, use call file, call line and call column from
         // previous DIE in inlined chain.
