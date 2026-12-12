@@ -1,24 +1,32 @@
-;; An address inside a function but before the first row its line table has
-;; answers the function's declaration (DW_AT_decl_file and DW_AT_decl_line),
-;; as a native function's entry address answers its opening line. On
-;; WebAssembly that address is the function's own offset: its body starts with
-;; the locals declaration, and the line table starts at the first instruction.
+;; A function's own address, the symbol table's, and the addresses before the
+;; first row its line table has answer the function's declaration
+;; (DW_AT_decl_file and DW_AT_decl_line), as a native function's entry address
+;; answers its opening line. In this WebAssembly object the code section holds
+;; the function count (0x0), then add's body size (0x1, the symbol's address),
+;; its locals declaration (0x2, DW_AT_low_pc: no locals, one byte) and its first
+;; instruction (0x3, the line table's first row, line 4).
 
 ; REQUIRES: webassembly-registered-target
 
 ; RUN: llc -filetype=obj -o %t.o %s
-; RUN: llvm-symbolizer --obj=%t.o --output-style=GNU --basenames \
-; RUN:   0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 | FileCheck %s
-; RUN: llvm-symbolizer --obj=%t.o --output-style=GNU --basenames --no-inlines \
-; RUN:   0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 | FileCheck %s
+; RUN: llvm-symbolizer --obj=%t.o --output-style=GNU --basenames --print-address \
+; RUN:   0x0 0x1 0x2 0x3 | FileCheck %s
+; RUN: llvm-symbolizer --obj=%t.o --output-style=GNU --basenames --print-address \
+; RUN:   --no-inlines 0x0 0x1 0x2 0x3 | FileCheck %s
 
-;; No row has line 2, the declaration's line: only the addresses before the
-;; first row answer it, then the instructions answer line 4.
-; CHECK:      add
+;; No row has line 2, the declaration's line.
+; CHECK:      0x0
+; CHECK-NEXT: ??
+; CHECK-NEXT: ??:0
+; CHECK-NEXT: 0x1
+; CHECK-NEXT: add
 ; CHECK-NEXT: wasm-decl-line.c:2
-; CHECK:      add
+; CHECK-NEXT: 0x2
+; CHECK-NEXT: add
+; CHECK-NEXT: wasm-decl-line.c:2
+; CHECK-NEXT: 0x3
+; CHECK-NEXT: add
 ; CHECK-NEXT: wasm-decl-line.c:4
-; CHECK-NOT:  wasm-decl-line.c:2
 
 ;; The source the debug info describes:
 ;; // Line 1

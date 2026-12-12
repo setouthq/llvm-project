@@ -33,10 +33,10 @@ bar:
 # CHECK: ??
 # CHECK-NEXT: ??:0
 
-## Byte 1 is the function length, has no loc but the symbol table considers it
-## the start of the function
+## Byte 1 is the function length. The symbol table considers it the start of
+## the function, and it is looked up at the body's first byte (byte 2).
 # CHECK: foo
-# CHECK-NEXT: ??:0
+# CHECK-NEXT: wasm-basic.s:13
 ## Byte 2 is the local declaration, but for some reason DWARF is marking it as line 13.
 ## TODO: figure out why.
 # CHECK-NEXT: foo
@@ -50,9 +50,10 @@ bar:
 ## Byte 5 is the end_function, line 15
 # CHECK-NEXT: foo
 # CHECK-NEXT: wasm-basic.s:15
-## Byte 6 is bar's function length, symbol table considers it part of bar
+## Byte 6 is bar's function length, symbol table considers it part of bar; it
+## is looked up at byte 7
 # CHECK-NEXT: bar
-# CHECK-NEXT: ??:0
+# CHECK-NEXT: wasm-basic.s:20
 ## Byte 7 bar's local declaration, but DWARF marks it as line 20, like above
 # CHECK-NEXT: bar
 # CHECK-NEXT: wasm-basic.s:20
