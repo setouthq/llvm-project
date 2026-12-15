@@ -47,6 +47,10 @@ bool WebAssemblyNullifyDebugValueLists::runOnMachineFunction(
   LLVM_DEBUG(dbgs() << "********** Nullify DBG_VALUE_LISTs **********\n"
                        "********** Function: "
                     << MF.getName() << '\n');
+  // Only a DBG_VALUE_LIST changes here, and a function that never held a
+  // variable location has none.
+  if (!MF.mayHaveDebugValues())
+    return false;
   bool Changed = false;
   // Our backend, including WebAssemblyDebugValueManager, currently cannot
   // handle DBG_VALUE_LISTs correctly. So this makes them undefined, which will

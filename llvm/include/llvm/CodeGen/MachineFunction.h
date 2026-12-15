@@ -415,6 +415,13 @@ class LLVM_ABI MachineFunction {
   bool HasFakeUses = false;
   bool IsOutlined = false;
 
+  /// Set when an instruction that holds a variable location (DBG_VALUE,
+  /// DBG_VALUE_LIST or DBG_INSTR_REF) is inserted into this function, or when
+  /// an instruction of it becomes one. Never turned off, not even by reset():
+  /// a block that was never linked into the function can keep its
+  /// instructions across a reset, and may be linked in afterwards.
+  bool MayHaveDebugValues = false;
+
   /// BBID to assign to the next basic block of this function.
   unsigned NextBBID = 0;
 
@@ -1323,6 +1330,12 @@ public:
 
   bool hasFakeUses() const { return HasFakeUses; }
   void setHasFakeUses(bool V) { HasFakeUses = V; }
+
+  /// False only if no DBG_VALUE, DBG_VALUE_LIST or DBG_INSTR_REF has ever been
+  /// part of this function, so a pass that acts only on variable locations can
+  /// skip it. True says nothing either way: such an instruction may have been
+  /// removed since.
+  bool mayHaveDebugValues() const { return MayHaveDebugValues; }
 
   bool isOutlined() const { return IsOutlined; }
   void setIsOutlined(bool V) { IsOutlined = V; }

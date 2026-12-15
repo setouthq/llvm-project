@@ -186,6 +186,10 @@ MachineFunction::MachineFunction(Function &F, const TargetMachine &Target,
 }
 
 void MachineFunction::handleInsertion(MachineInstr &MI) {
+  // Every instruction enters a function through here, so this sees every
+  // variable location the function ever holds (see mayHaveDebugValues()).
+  if (MI.isDebugValueLike())
+    MayHaveDebugValues = true;
   if (TheDelegate)
     TheDelegate->MF_HandleInsertion(MI);
 }
@@ -197,6 +201,16 @@ void MachineFunction::handleRemoval(MachineInstr &MI) {
 
 void MachineFunction::handleChangeDesc(MachineInstr &MI,
                                        const MCInstrDesc &TID) {
+  // An instruction already in the function that becomes a variable location.
+  switch (TID.getOpcode()) {
+  case TargetOpcode::DBG_VALUE:
+  case TargetOpcode::DBG_VALUE_LIST:
+  case TargetOpcode::DBG_INSTR_REF:
+    MayHaveDebugValues = true;
+    break;
+  default:
+    break;
+  }
   if (TheDelegate)
     TheDelegate->MF_HandleChangeDesc(MI, TID);
 }

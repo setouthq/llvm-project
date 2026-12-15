@@ -681,4 +681,73 @@ TEST(MachineInstr, EraseFromParentReturnedIteratorBundle) {
   EXPECT_EQ(It2, MBB->end());
 }
 
+// MachineFunction::mayHaveDebugValues() turns on when an instruction holding a
+// variable location enters the function, or when an instruction in it becomes
+// one, and never turns off again.
+TEST(MachineFunctionDebugValues, MayHaveDebugValues) {
+  // Every instruction is created with the opcode-0 descriptor and given its
+  // real one with setDesc while it has no parent: a descriptor that is not in
+  // a table must not be asked for its implicit operands.
+  auto Debug = [](unsigned short Opcode) {
+    const uint64_t Flags = (1ULL << MCID::Pseudo) | (1ULL << MCID::Variadic);
+    return MCInstrDesc{Opcode, 0, 0, 0, 0, 0, 0, 0, 0, Flags, 0};
+  };
+  const MCInstrDesc Plain = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+  const MCInstrDesc DbgValue = Debug(TargetOpcode::DBG_VALUE);
+  const MCInstrDesc DbgValueList = Debug(TargetOpcode::DBG_VALUE_LIST);
+  const MCInstrDesc DbgInstrRef = Debug(TargetOpcode::DBG_INSTR_REF);
+  const MCInstrDesc DbgPHI = Debug(TargetOpcode::DBG_PHI);
+  const MCInstrDesc DbgLabel = Debug(TargetOpcode::DBG_LABEL);
+
+  LLVMContext Ctx;
+  Module Mod("Module", Ctx);
+  auto MF = createMachineFunction(Ctx, Mod);
+  auto Detached = [&](const MCInstrDesc &Desc) {
+    MachineInstr *MI = MF->CreateMachineInstr(Plain, DebugLoc());
+    MI->setDesc(Desc);
+    return MI;
+  };
+  MachineBasicBlock *MBB = MF->CreateMachineBasicBlock();
+  MF->push_back(MBB);
+  EXPECT_FALSE(MF->mayHaveDebugValues());
+
+  // Other instructions, and debug instructions without a variable location,
+  // leave it off.
+  for (const MCInstrDesc *Desc : {&Plain, &DbgPHI, &DbgLabel})
+    MBB->insert(MBB->end(), Detached(*Desc));
+  EXPECT_FALSE(MF->mayHaveDebugValues());
+
+  // A DBG_VALUE is part of the function once it is inserted (becoming one
+  // outside any block does not count), and the latch stays on after it is
+  // erased and after a reset.
+  MachineInstr *DV = Detached(DbgValue);
+  EXPECT_FALSE(MF->mayHaveDebugValues());
+  MBB->insert(MBB->end(), DV);
+  EXPECT_TRUE(MF->mayHaveDebugValues());
+  DV->eraseFromParent();
+  EXPECT_TRUE(MF->mayHaveDebugValues());
+  MF->reset();
+  EXPECT_TRUE(MF->mayHaveDebugValues());
+
+  // An instruction already in a block that becomes a DBG_VALUE_LIST turns it
+  // on.
+  auto MF2 = createMachineFunction(Ctx, Mod, "Test2");
+  MachineBasicBlock *MBB2 = MF2->CreateMachineBasicBlock();
+  MF2->push_back(MBB2);
+  MachineInstr *MI = MF2->CreateMachineInstr(Plain, DebugLoc());
+  MBB2->insert(MBB2->end(), MI);
+  EXPECT_FALSE(MF2->mayHaveDebugValues());
+  MI->setDesc(DbgValueList);
+  EXPECT_TRUE(MF2->mayHaveDebugValues());
+
+  // A DBG_INSTR_REF made outside any block turns it on when it is inserted.
+  auto MF3 = createMachineFunction(Ctx, Mod, "Test3");
+  MachineBasicBlock *MBB3 = MF3->CreateMachineBasicBlock();
+  MF3->push_back(MBB3);
+  MachineInstr *Ref = MF3->CreateMachineInstr(Plain, DebugLoc());
+  Ref->setDesc(DbgInstrRef);
+  EXPECT_FALSE(MF3->mayHaveDebugValues());
+  MBB3->insert(MBB3->end(), Ref);
+  EXPECT_TRUE(MF3->mayHaveDebugValues());
+}
 } // end namespace

@@ -79,6 +79,12 @@ bool WebAssemblyDebugFixup::runOnMachineFunction(MachineFunction &MF) {
                        "********** Function: "
                     << MF.getName() << '\n');
 
+  // Without a DBG_VALUE there is nothing to make stack relative, to end or to
+  // set undef; the walk below would only track the stack depth (and assert on
+  // it). Return what the walk returns, so the pass manager sees no difference.
+  if (!MF.mayHaveDebugValues())
+    return true;
+
   WebAssemblyFunctionInfo &MFI = *MF.getInfo<WebAssemblyFunctionInfo>();
   const auto *TII = MF.getSubtarget<WebAssemblySubtarget>().getInstrInfo();
 

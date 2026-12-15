@@ -82,13 +82,10 @@ public:
 };
 
 struct LiveDebugValues {
-  LiveDebugValues();
-  ~LiveDebugValues() = default;
   bool run(MachineFunction &MF, bool ShouldEmitDebugEntryValues);
 
 private:
-  std::unique_ptr<LDVImpl> InstrRefImpl;
-  std::unique_ptr<LDVImpl> VarLocImpl;
+  std::unique_ptr<LDVImpl> TheImpl;
   MachineDominatorTree MDT;
 };
 } // namespace
@@ -103,16 +100,12 @@ INITIALIZE_PASS(LiveDebugValuesLegacy, DEBUG_TYPE, "Live DEBUG_VALUE analysis",
 /// Default construct and initialize the pass.
 LiveDebugValuesLegacy::LiveDebugValuesLegacy() : MachineFunctionPass(ID) {}
 
-LiveDebugValues::LiveDebugValues() {
-  InstrRefImpl =
-      std::unique_ptr<LDVImpl>(llvm::makeInstrRefBasedLiveDebugValues());
-  VarLocImpl = std::unique_ptr<LDVImpl>(llvm::makeVarLocBasedLiveDebugValues());
-}
-
 PreservedAnalyses
 LiveDebugValuesPass::run(MachineFunction &MF,
                          MachineFunctionAnalysisManager &MFAM) {
-  if (!LiveDebugValues().run(MF, ShouldEmitDebugEntryValues))
+  // See LiveDebugValuesLegacy::runOnMachineFunction.
+  if (!MF.mayHaveDebugValues() ||
+      !LiveDebugValues().run(MF, ShouldEmitDebugEntryValues))
     return PreservedAnalyses::all();
   auto PA = getMachineFunctionPassPreservedAnalyses();
   PA.preserveSet<CFGAnalyses>();
@@ -127,6 +120,11 @@ void LiveDebugValuesPass::printPipeline(
 }
 
 bool LiveDebugValuesLegacy::runOnMachineFunction(MachineFunction &MF) {
+  // A function that never held a variable location has none to extend, and
+  // both implementations return false for it. Return that before the pass
+  // config lookup, the implementation and the dominator tree are set up.
+  if (!MF.mayHaveDebugValues())
+    return false;
   auto *TPC = &getAnalysis<TargetPassConfig>();
   return LiveDebugValues().run(
       MF, TPC->getTM<TargetMachine>().Options.ShouldEmitDebugEntryValues());
@@ -138,13 +136,14 @@ bool LiveDebugValues::run(MachineFunction &MF,
   // Allow the user to force selection of InstrRef LDV.
   InstrRefBased |= ForceInstrRefLDV;
 
-  LDVImpl *TheImpl = &*VarLocImpl;
-
+  // Build only the implementation this function uses.
   MachineDominatorTree *DomTree = nullptr;
   if (InstrRefBased) {
     DomTree = &MDT;
     MDT.recalculate(MF);
-    TheImpl = &*InstrRefImpl;
+    TheImpl.reset(llvm::makeInstrRefBasedLiveDebugValues());
+  } else {
+    TheImpl.reset(llvm::makeVarLocBasedLiveDebugValues());
   }
 
   return TheImpl->ExtendRanges(MF, DomTree, ShouldEmitDebugEntryValues,
