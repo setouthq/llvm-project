@@ -2225,6 +2225,16 @@ bool VarLocBasedLDV::ExtendRanges(MachineFunction &MF,
       DICompileUnit::NoDebug)
     return false;
 
+  unsigned NumInputDbgValues = 0;
+  for (auto &MBB : MF)
+    for (auto &MI : MBB.instrs())
+      if (MI.isDebugValue())
+        ++NumInputDbgValues;
+
+  // Skip functions with no DBG_VALUEs.
+  if (!NumInputDbgValues)
+    return false;
+
   TRI = MF.getSubtarget().getRegisterInfo();
   TII = MF.getSubtarget().getInstrInfo();
   TFI = MF.getSubtarget().getFrameLowering();
@@ -2305,19 +2315,11 @@ bool VarLocBasedLDV::ExtendRanges(MachineFunction &MF,
     ++RPONumber;
   }
 
-  if (RPONumber > InputBBLimit) {
-    unsigned NumInputDbgValues = 0;
-    for (auto &MBB : MF)
-      for (auto &MI : MBB)
-        if (MI.isDebugValue())
-          ++NumInputDbgValues;
-    if (NumInputDbgValues > InputDbgValLimit) {
-      LLVM_DEBUG(dbgs() << "Disabling VarLocBasedLDV: " << MF.getName()
-                        << " has " << RPONumber << " basic blocks and "
-                        << NumInputDbgValues
-                        << " input DBG_VALUEs, exceeding limits.\n");
-      return false;
-    }
+  if (RPONumber > InputBBLimit && NumInputDbgValues > InputDbgValLimit) {
+    LLVM_DEBUG(dbgs() << "Disabling VarLocBasedLDV: " << MF.getName() << " has "
+                      << RPONumber << " basic blocks and " << NumInputDbgValues
+                      << " input DBG_VALUEs, exceeding limits.\n");
+    return false;
   }
 
   // This is a standard "union of predecessor outs" dataflow problem.
