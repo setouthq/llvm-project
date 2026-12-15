@@ -30,7 +30,6 @@ char WebAssemblyExceptionInfo::ID = 0;
 INITIALIZE_PASS_BEGIN(WebAssemblyExceptionInfo, DEBUG_TYPE,
                       "WebAssembly Exception Information", true, true)
 INITIALIZE_PASS_DEPENDENCY(MachineDominatorTreeWrapperPass)
-INITIALIZE_PASS_DEPENDENCY(MachineDominanceFrontierWrapperPass)
 INITIALIZE_PASS_END(WebAssemblyExceptionInfo, DEBUG_TYPE,
                     "WebAssembly Exception Information", true, true)
 
@@ -44,7 +43,15 @@ bool WebAssemblyExceptionInfo::runOnMachineFunction(MachineFunction &MF) {
       !MF.getFunction().hasPersonalityFn())
     return false;
   auto &MDT = getAnalysis<MachineDominatorTreeWrapperPass>().getDomTree();
-  auto &MDF = getAnalysis<MachineDominanceFrontierWrapperPass>().getMDF();
+  // The dominance frontier only serves to discover exceptions, and every
+  // exception starts at an EH pad. Without one, recalculate() finds nothing,
+  // so compute the frontier here, and only when the function has an EH pad.
+  if (llvm::none_of(MF, [](const MachineBasicBlock &MBB) {
+        return MBB.isEHPad();
+      }))
+    return false;
+  MachineDominanceFrontier MDF;
+  MDF.analyze(MDT);
   recalculate(MF, MDT, MDF);
   LLVM_DEBUG(dump());
   return false;
@@ -110,7 +117,6 @@ void WebAssemblyExceptionInfo::releaseMemory() {
 void WebAssemblyExceptionInfo::getAnalysisUsage(AnalysisUsage &AU) const {
   AU.setPreservesAll();
   AU.addRequired<MachineDominatorTreeWrapperPass>();
-  AU.addRequired<MachineDominanceFrontierWrapperPass>();
   MachineFunctionPass::getAnalysisUsage(AU);
 }
 
