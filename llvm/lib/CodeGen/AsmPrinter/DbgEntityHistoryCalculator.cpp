@@ -500,6 +500,11 @@ void llvm::calculateDbgEntityHistory(const MachineFunction *MF,
       if (MI.isMetaInstruction())
         continue;
 
+      // With no register describing a variable there is nothing to clobber:
+      // the operand loop below would only look up registers in an empty map.
+      if (RegVars.empty())
+        continue;
+
       // Other instructions may clobber registers which describe some variables.
       for (const MachineOperand &MO : MI.operands()) {
         if (MO.isReg() && MO.isDef() && MO.getReg()) {

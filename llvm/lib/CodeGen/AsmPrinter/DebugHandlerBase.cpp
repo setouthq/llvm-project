@@ -287,9 +287,14 @@ void DebugHandlerBase::beginFunction(const MachineFunction *MF) {
   assert(DbgLabels.empty() && "DbgLabels map wasn't cleaned!");
   calculateDbgEntityHistory(MF, Asm->MF->getSubtarget().getRegisterInfo(),
                             DbgValues, DbgLabels);
-  InstOrdering.initialize(*MF);
-  if (TrimVarLocs)
-    DbgValues.trimLocationRanges(*MF, LScopes, InstOrdering);
+  // Only variable locations read the instruction ordering (trimming here, and
+  // DwarfDebug's validThroughout for each variable), so a function without
+  // any, such as every function of a line-tables-only unit, skips building it.
+  if (!DbgValues.empty()) {
+    InstOrdering.initialize(*MF);
+    if (TrimVarLocs)
+      DbgValues.trimLocationRanges(*MF, LScopes, InstOrdering);
+  }
   LLVM_DEBUG(DbgValues.dump(MF->getName()));
 
   // Request labels for the full history.
