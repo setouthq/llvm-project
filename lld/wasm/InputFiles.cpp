@@ -88,13 +88,15 @@ InputFile *createObjectFile(MemoryBufferRef mb, StringRef archiveName,
   if (magic == file_magic::wasm_object) {
     std::unique_ptr<Binary> bin =
         CHECK(createBinary(mb), mb.getBufferIdentifier());
-    auto *obj = cast<WasmObjectFile>(bin.get());
+    std::unique_ptr<WasmObjectFile> obj(cast<WasmObjectFile>(bin.release()));
     if (obj->hasUnmodeledTypes())
       fatal(toString(mb.getBufferIdentifier()) +
             " file has unmodeled reference or GC types");
+    // The file takes this parse over; parsing the buffer again would decode
+    // every section and relocation a second time for the same result.
     if (obj->isSharedObject())
-      return make<SharedFile>(mb);
-    return make<ObjFile>(mb, archiveName, lazy);
+      return make<SharedFile>(mb, std::move(obj));
+    return make<ObjFile>(mb, std::move(obj), archiveName, lazy);
   }
 
   assert(magic == file_magic::bitcode);
@@ -414,8 +416,9 @@ void ObjFile::parseLazy() {
   }
 }
 
-ObjFile::ObjFile(MemoryBufferRef m, StringRef archiveName, bool lazy)
-    : WasmFileBase(ObjectKind, m) {
+ObjFile::ObjFile(MemoryBufferRef m, std::unique_ptr<WasmObjectFile> obj,
+                 StringRef archiveName, bool lazy)
+    : WasmFileBase(ObjectKind, m, std::move(obj)) {
   this->lazy = lazy;
   this->archiveName = std::string(archiveName);
 
@@ -479,17 +482,13 @@ static uint32_t getCustomSectionAlignment(const WasmSection &sec) {
   return 1;
 }
 
-WasmFileBase::WasmFileBase(Kind k, MemoryBufferRef m) : InputFile(k, m) {
-  // Parse a memory buffer as a wasm file.
+WasmFileBase::WasmFileBase(Kind k, MemoryBufferRef m,
+                           std::unique_ptr<WasmObjectFile> obj)
+    : InputFile(k, m), wasmObj(std::move(obj)) {
   LLVM_DEBUG(dbgs() << "Reading object: " << toString(this) << "\n");
-  std::unique_ptr<Binary> bin = CHECK(createBinary(mb), toString(this));
-
-  auto *obj = dyn_cast<WasmObjectFile>(bin.get());
-  if (!obj)
-    fatal(toString(this) + ": not a wasm file");
-
-  bin.release();
-  wasmObj.reset(obj);
+  assert(wasmObj && wasmObj->getMemoryBufferRef().getBufferStart() ==
+                        m.getBufferStart() &&
+         "the object must be the parse of this file's buffer");
 }
 
 void ObjFile::parse(bool ignoreComdats) {

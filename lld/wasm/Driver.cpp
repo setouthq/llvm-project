@@ -324,9 +324,7 @@ void LinkerDriver::addFile(StringRef path) {
       return;
     }
 
-    std::unique_ptr<Archive> file =
-        CHECK(Archive::create(mbref), path + ": failed to parse archive");
-
+    // getArchiveMembers has already parsed this archive.
     for (const auto &[m, offset] : members) {
       auto magic = identify_magic(m.getBuffer());
       if (magic == file_magic::wasm_object || magic == file_magic::bitcode)

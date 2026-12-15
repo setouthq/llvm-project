@@ -89,7 +89,9 @@ private:
 
 class WasmFileBase : public InputFile {
 public:
-  explicit WasmFileBase(Kind k, MemoryBufferRef m);
+  // `obj` is the parse of `m` that createObjectFile already made and checked;
+  // the file keeps it rather than parsing the buffer a second time.
+  WasmFileBase(Kind k, MemoryBufferRef m, std::unique_ptr<WasmObjectFile> obj);
 
   // Returns the underlying wasm file.
   const WasmObjectFile *getWasmObj() const { return wasmObj.get(); }
@@ -101,7 +103,8 @@ protected:
 // .o file (wasm object file)
 class ObjFile : public WasmFileBase {
 public:
-  ObjFile(MemoryBufferRef m, StringRef archiveName, bool lazy = false);
+  ObjFile(MemoryBufferRef m, std::unique_ptr<WasmObjectFile> obj,
+          StringRef archiveName, bool lazy = false);
   static bool classof(const InputFile *f) { return f->kind() == ObjectKind; }
 
   void parse(bool ignoreComdats = false);
@@ -155,7 +158,8 @@ private:
 // .so file.
 class SharedFile : public WasmFileBase {
 public:
-  explicit SharedFile(MemoryBufferRef m) : WasmFileBase(SharedKind, m) {}
+  SharedFile(MemoryBufferRef m, std::unique_ptr<WasmObjectFile> obj)
+      : WasmFileBase(SharedKind, m, std::move(obj)) {}
 
   void parse();
 
