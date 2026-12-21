@@ -274,6 +274,10 @@ class WebAssemblyFixIrreducibleControlFlow final : public MachineFunctionPass {
   void makeSingleEntryLoop(const BlockSet &Entries, BlockSet &Blocks,
                            MachineFunction &MF, const ReachabilityGraph &Graph);
 
+  // The EH pads this run made as clones. A clone is never cloned again, which
+  // bounds the cloning: each clone takes an original EH pad off a loop entry.
+  BlockSet ClonedEHPads;
+
 public:
   static char ID; // Pass identification, replacement for typeid
   WebAssemblyFixIrreducibleControlFlow() : MachineFunctionPass(ID) {}
@@ -342,10 +346,13 @@ static bool leavesEHScope(const MachineBasicBlock *MBB) {
 /// clone would rethrow EHPad's exception from the clone (a stale or unset
 /// exnref), or leave LateEHPrepare two EH pads to choose from.
 ///
-/// Returns false when the scope cannot be cloned on its own: a block other
-/// than EHPad is also entered from outside the scope (a child scope's catchret
-/// returns into it, or code is shared), or the scope reaches the function
-/// entry or one of Avoid (the in-loop predecessors that get the clones).
+/// Returns false when the scope cannot be cloned on its own: a child scope's
+/// catchret returns into it, a block other than EHPad is also entered from
+/// outside the scope, or the scope reaches the function entry or one of Avoid
+/// (the in-loop predecessors that get the clones). A catchret's second operand
+/// is the EH pad of the scope it returns to, so a child catchret is found even
+/// when its destination is reached from EHPad through the child alone, which
+/// the walk over normal edges does not see.
 static bool collectEHPadScope(MachineBasicBlock *EHPad,
                               ArrayRef<MachineBasicBlock *> Avoid,
                               SmallVectorImpl<MachineBasicBlock *> &Scope) {
@@ -370,6 +377,11 @@ static bool collectEHPadScope(MachineBasicBlock *EHPad,
   for (MachineBasicBlock *MBB : llvm::drop_begin(Scope))
     for (MachineBasicBlock *Pred : MBB->predecessors())
       if (!InScope.count(Pred))
+        return false;
+  for (MachineBasicBlock &MBB : MF)
+    for (const MachineInstr &MI : MBB.terminators())
+      if (MI.getOpcode() == WebAssembly::CATCHRET &&
+          MI.getOperand(1).getMBB() == EHPad)
         return false;
   return true;
 }
@@ -407,13 +419,14 @@ static bool collectEHPadScope(MachineBasicBlock *EHPad,
 /// operand of a CLEANUPRET or RETHROW in it, name the clones; an edge that
 /// leaves the scope (a catchret's destination, an unwind edge) keeps its
 /// target. Implicit fallthroughs, Pred's and the scope's, become explicit
-/// branches. A clone is added to Blocks when its original is in it.
+/// branches. A clone is added to Blocks when its original is in it, and the
+/// cloned EH pad to ClonedEHPads.
 ///
 /// Exceptional successors stay direct-to-EHPad (a machine verifier
 /// invariant), and the loop is now entered at a normal block.
 static void cloneEHPadScope(ArrayRef<MachineBasicBlock *> Scope,
                             MachineBasicBlock *Pred, BlockSet &Blocks,
-                            MachineFunction &MF) {
+                            BlockSet &ClonedEHPads, MachineFunction &MF) {
   const TargetInstrInfo &TII = *MF.getSubtarget().getInstrInfo();
   MachineBasicBlock *EHPad = Scope.front();
 
@@ -479,6 +492,7 @@ static void cloneEHPadScope(ArrayRef<MachineBasicBlock *> Scope,
   // Pred's exceptional successor is now the cloned EH pad, not a routing
   // block.
   Pred->ReplaceUsesOfBlockWith(EHPad, CloneOf[EHPad]);
+  ClonedEHPads.insert(CloneOf[EHPad]);
 }
 
 /// Fixes an irreducible SCC whose entries include an EH pad without routing
@@ -486,15 +500,22 @@ static void cloneEHPadScope(ArrayRef<MachineBasicBlock *> Scope,
 /// (in block order) gets its EH scope cloned for each of its same-SCC
 /// predecessors. External EH predecessors keep the original EH pad. The
 /// caller recomputes the SCCs and comes back for any other EH pad entry, so
-/// every predecessor seen here is in Graph.
+/// every predecessor seen here is in Graph. An EH pad entry that is itself a
+/// clone is not cloned again.
 static void cloneEHPadEntriesForBackedges(const BlockSet &Entries,
-                                          BlockSet &Blocks, MachineFunction &MF,
+                                          BlockSet &Blocks,
+                                          BlockSet &ClonedEHPads,
+                                          MachineFunction &MF,
                                           const ReachabilityGraph &Graph) {
   assert(hasEHPadEntry(Entries) && "Expected an EH pad entry");
 
   for (MachineBasicBlock *EHPadEntry : getSortedEntries(Entries)) {
     if (!EHPadEntry->isEHPad())
       continue;
+
+    if (ClonedEHPads.count(EHPadEntry))
+      reportFatalUsageError("irreducible control flow through a cloned EH pad "
+                            "is not supported");
 
     const unsigned SCCId = Graph.getSCCId(EHPadEntry);
     SmallVector<MachineBasicBlock *, 4> InLoopPreds;
@@ -509,7 +530,8 @@ static void cloneEHPadEntriesForBackedges(const BlockSet &Entries,
             "irreducible control flow with an EH pad predecessor is not "
             "supported");
 
-      InLoopPreds.push_back(Pred);
+      if (!llvm::is_contained(InLoopPreds, Pred))
+        InLoopPreds.push_back(Pred);
     }
 
     assert(!InLoopPreds.empty() &&
@@ -518,11 +540,11 @@ static void cloneEHPadEntriesForBackedges(const BlockSet &Entries,
     SmallVector<MachineBasicBlock *, 8> Scope;
     if (!collectEHPadScope(EHPadEntry, InLoopPreds, Scope))
       reportFatalUsageError(
-          "irreducible control flow through an EH pad whose EH scope is also "
-          "entered from outside it is not supported");
+          "irreducible control flow through an EH pad whose EH scope cannot be "
+          "cloned on its own is not supported");
 
     for (MachineBasicBlock *Pred : InLoopPreds)
-      cloneEHPadScope(Scope, Pred, Blocks, MF);
+      cloneEHPadScope(Scope, Pred, Blocks, ClonedEHPads, MF);
     return;
   }
 }
@@ -570,7 +592,8 @@ bool WebAssemblyFixIrreducibleControlFlow::processRegion(
         if (WasmEHPadClone && hasEHPadEntry(MutualLoopEntries)) {
           // EH pad entries cannot be routed through the normal dispatch block
           // strategy, so split the in-loop EH backedges instead.
-          cloneEHPadEntriesForBackedges(MutualLoopEntries, Blocks, MF, Graph);
+          cloneEHPadEntriesForBackedges(MutualLoopEntries, Blocks,
+                                        ClonedEHPads, MF, Graph);
         } else {
           makeSingleEntryLoop(MutualLoopEntries, Blocks, MF, Graph);
         }
@@ -584,14 +607,17 @@ bool WebAssemblyFixIrreducibleControlFlow::processRegion(
       // cannot express them (the pad's try_table ends before the pad, so a
       // throw after the pad cannot reach it). Give each such edge a clone of
       // the pad and its EH scope, so the loop is entered at a normal block.
-      // Skipped when an in-loop predecessor is itself an EH pad, or when the
-      // scope cannot be cloned on its own (collectEHPadScope).
-      if (WasmEHPadClone && LoopEntry->isEHPad()) {
+      // Skipped when an in-loop predecessor is itself an EH pad, when the
+      // scope cannot be cloned on its own (collectEHPadScope), or when the EH
+      // pad is itself a clone.
+      if (WasmEHPadClone && LoopEntry->isEHPad() &&
+          !ClonedEHPads.count(LoopEntry)) {
         SmallVector<MachineBasicBlock *, 4> InLoopPreds;
         bool HasEHPadPred = false;
         const unsigned EntrySCC = Graph.getSCCId(LoopEntry);
         for (MachineBasicBlock *Pred : LoopEntry->predecessors()) {
-          if (!Blocks.count(Pred) || Graph.getSCCId(Pred) != EntrySCC)
+          if (!Blocks.count(Pred) || Graph.getSCCId(Pred) != EntrySCC ||
+              llvm::is_contained(InLoopPreds, Pred))
             continue;
           InLoopPreds.push_back(Pred);
           HasEHPadPred |= Pred->isEHPad();
@@ -600,7 +626,7 @@ bool WebAssemblyFixIrreducibleControlFlow::processRegion(
         if (!InLoopPreds.empty() && !HasEHPadPred &&
             collectEHPadScope(LoopEntry, InLoopPreds, Scope)) {
           for (MachineBasicBlock *Pred : InLoopPreds)
-            cloneEHPadScope(Scope, Pred, Blocks, MF);
+            cloneEHPadScope(Scope, Pred, Blocks, ClonedEHPads, MF);
           FoundIrreducibility = true;
           Changed = true;
           break;
@@ -857,6 +883,8 @@ bool WebAssemblyFixIrreducibleControlFlow::runOnMachineFunction(
   LLVM_DEBUG(dbgs() << "********** Fixing Irreducible Control Flow **********\n"
                        "********** Function: "
                     << MF.getName() << '\n');
+
+  ClonedEHPads.clear();
 
   // Start the recursive process on the entire function body.
   BlockSet AllBlocks;
