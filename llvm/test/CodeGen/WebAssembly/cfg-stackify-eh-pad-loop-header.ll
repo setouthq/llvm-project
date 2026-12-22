@@ -9,7 +9,7 @@
 ; pad, so a call after the pad cannot be inside it: the mismatch fix then
 ; branches to a trampoline that is not in scope ("Branch destination should be
 ; in scope" with assertions; an out-of-range depth or a type error without).
-; FixIrreducibleControlFlow gives each such backedge a clone of the pad, so the
+; FixIrreducibleControlFlow gives those backedges a clone of the pad, so the
 ; loop is entered at a normal block.
 
 target triple = "wasm32-unknown-unknown"

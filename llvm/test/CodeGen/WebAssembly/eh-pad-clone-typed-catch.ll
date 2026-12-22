@@ -17,10 +17,10 @@
 ; now takes the whole EH scope along, so each rethrow block has one EH pad,
 ; its own.
 ;
-; ASM: the whole pipeline, in both encodings at -O0 and -O2, compiles.
-; LEGACY: each rethrow block's only predecessor is the EH pad it rethrows for.
-; EXN: both EH pads catch with catch_ref, so each throw_ref rethrows the
-; exception its own EH pad caught.
+; The ASM runs check that the whole pipeline compiles, in both encodings at -O0
+; and -O2. The LEGACY runs check that each rethrow block's only predecessor is
+; the EH pad it rethrows for. The EXN runs check that both EH pads catch with
+; catch_ref, so each throw_ref rethrows the exception its own EH pad caught.
 
 target triple = "wasm32-unknown-unknown"
 
