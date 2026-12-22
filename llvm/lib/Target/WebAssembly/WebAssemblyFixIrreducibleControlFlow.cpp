@@ -74,10 +74,12 @@ using namespace llvm;
 // and CFGStackify cannot place an EH pad that heads a loop entered by unwind
 // edges from inside it. On by default, the pass clones such an EH pad, with
 // its EH scope, once for all of its in-loop predecessors: when it is an entry
-// of an irreducible loop, and when it is the only entry of a loop. An EH pad
-// whose EH scope cannot be cloned on its own (collectEHPadScope) is not
-// handled. Off gives the behavior of earlier versions (the dispatch block for
-// an irreducible loop, and no change to a loop headed by an EH pad).
+// of an irreducible loop, and when it is the only entry of a loop. An inner EH
+// pad that is shared with a block outside the loop is cloned first
+// (cloneEHPadForLoop). An EH pad whose EH scope cannot be cloned on its own
+// (collectEHPadScope) is an error. Off gives the behavior of earlier versions
+// (the dispatch block for an irreducible loop, and no change to a loop headed
+// by an EH pad).
 static cl::opt<bool> WasmEHPadClone(
     "wasm-ehpad-clone", cl::Hidden,
     cl::desc("WebAssembly: Clone an EH pad, with its EH scope, for the "
@@ -275,8 +277,10 @@ class WebAssemblyFixIrreducibleControlFlow final : public MachineFunctionPass {
   void makeSingleEntryLoop(const BlockSet &Entries, BlockSet &Blocks,
                            MachineFunction &MF, const ReachabilityGraph &Graph);
 
-  // The EH pads this run made as clones. A clone is never cloned again, which
-  // bounds the cloning: each clone takes an original EH pad off a loop entry.
+  // The EH pads this run made as clones. A clone is not cloned again as a loop
+  // entry, which bounds the cloning: each such clone takes an original EH pad
+  // off a loop entry. (As an inner EH pad, a clone may be split once more; see
+  // cloneEHPadForLoop.)
   BlockSet ClonedEHPads;
 
 public:
@@ -396,9 +400,8 @@ static bool collectEHPadScope(MachineBasicBlock *EHPad,
 /// Preds share one clone. CFGSort and CFGStackify read an EH pad's next unwind
 /// destination from its first predecessor. If two blocks of the loop unwind to
 /// the same inner EH pad and then to this one, a clone for each of them would
-/// leave the inner EH pad with two next unwind destinations. (That is still so
-/// for an inner EH pad outside the loop, when a block of the loop and a block
-/// outside it both unwind to it.)
+/// leave the inner EH pad with two next unwind destinations. cloneEHPadForLoop
+/// deals with an inner EH pad that a block outside the loop unwinds to as well.
 ///
 /// A predecessor may be an EH pad itself: a cleanup whose cleanupret, in the
 /// EH pad's own block, unwinds to this one, or a clone of such a cleanup. Its
@@ -438,7 +441,9 @@ static bool collectEHPadScope(MachineBasicBlock *EHPad,
 /// and the cloned EH pad to ClonedEHPads.
 ///
 /// Exceptional successors stay direct-to-EHPad (a machine verifier
-/// invariant), and the loop is now entered at a normal block.
+/// invariant). The original EH pad is out of the loop. What it goes on to in
+/// the loop is an entry of the loop now: a normal block, as above, or the next
+/// EH pad (the catchpad a cleanup unwinds to), which then gets its own clone.
 static void cloneEHPadScope(ArrayRef<MachineBasicBlock *> Scope,
                             ArrayRef<MachineBasicBlock *> Preds,
                             BlockSet &Blocks, BlockSet &ClonedEHPads,
@@ -517,9 +522,12 @@ static void cloneEHPadScope(ArrayRef<MachineBasicBlock *> Scope,
   ClonedEHPads.insert(CloneOf[EHPad]);
 }
 
-/// Whether an exception can go on from the EH scope of From to the EH pad To:
-/// whether To is reached from From through unwind edges and blocks of the EH
-/// scopes on the way, without a catchret.
+/// Whether the EH scope of From unwinds into the EH pad To: whether To is
+/// reached from From through unwind edges and blocks of the EH scopes on the
+/// way, without a catchret. This does not follow an exception that From's catch
+/// does not take, which goes on to the EH pad listed after From in From's
+/// predecessors: that is no edge of From, and cloning To first does not move it
+/// onto To's clone (cloneEHPadForLoop separates the two lists).
 static bool unwindsInto(const MachineBasicBlock *From,
                         const MachineBasicBlock *To) {
   SmallPtrSet<const MachineBasicBlock *, 8> Visited;
@@ -542,20 +550,149 @@ static bool unwindsInto(const MachineBasicBlock *From,
   return false;
 }
 
+/// Whether an exception that reaches EHPad can go past it, to the EH pad listed
+/// after it in its predecessors' successors: whether its catch names a tag. An
+/// EH pad without a catch instruction (a cleanup, or a catch that does not read
+/// the exception) gets a catch_all in LateEHPrepare. That pass also hoists a
+/// catch from a later block of the EH scope, so look at the whole scope here.
+static bool canPassExceptionOn(const MachineBasicBlock *EHPad) {
+  SmallPtrSet<const MachineBasicBlock *, 8> Visited;
+  SmallVector<const MachineBasicBlock *, 8> Worklist;
+  Visited.insert(EHPad);
+  Worklist.push_back(EHPad);
+  while (!Worklist.empty()) {
+    const MachineBasicBlock *MBB = Worklist.pop_back_val();
+    for (const MachineInstr &MI : *MBB)
+      if (WebAssembly::isCatch(MI.getOpcode()))
+        return !WebAssembly::isCatchAll(MI.getOpcode());
+    if (leavesEHScope(MBB))
+      continue;
+    for (const MachineBasicBlock *Succ : MBB->successors())
+      if (!Succ->isEHPad() && Visited.insert(Succ).second)
+        Worklist.push_back(Succ);
+  }
+  return false;
+}
+
+/// Collects into InnerEHPads the EH pads that Pred, a predecessor of EHPad,
+/// lists before it: an exception from Pred goes to the first of them, and on to
+/// the next one when the catch does not take it. Returns false when one of them
+/// takes every exception, so none reaches EHPad from Pred.
+static bool
+collectInnerEHPads(const MachineBasicBlock *Pred,
+                   const MachineBasicBlock *EHPad,
+                   SmallVectorImpl<MachineBasicBlock *> &InnerEHPads) {
+  InnerEHPads.clear();
+  for (MachineBasicBlock *Succ : Pred->successors()) {
+    if (Succ == EHPad)
+      return true;
+    if (!Succ->isEHPad())
+      continue;
+    if (!canPassExceptionOn(Succ))
+      return false;
+    InnerEHPads.push_back(Succ);
+  }
+  llvm_unreachable("EHPad is not a successor of Pred");
+}
+
+/// Makes one clone towards taking EHPad, an entry of a loop, out of that loop.
+/// InLoopPreds are EHPad's predecessors in the loop. The caller recomputes the
+/// SCCs after each clone and comes back while EHPad is still a loop entry.
+/// Returns false, with nothing changed, when the clone cannot be made.
+///
+/// The clone is EHPad's, unless an inner EH pad X that InLoopPreds list before
+/// EHPad is also unwound to from outside InLoopPreds:
+///
+///   outside:  unwinds to X, then EHPad
+///   inside:   unwinds to X, then EHPad
+///
+/// With EHPad cloned for the inside block, X would have two next unwind
+/// destinations, EHPad and its clone. CFGStackify reads one of them, and may
+/// find no try that is in scope for it. It then takes the destination for one
+/// that was removed, and an exception that X does not catch skips EHPad and
+/// goes to the caller, with no error. So X is cloned first, for the inside
+/// blocks that unwind to it. After that, each copy of X has one next unwind
+/// destination.
+///
+/// X may be a clone. This still ends. Each such step parts the predecessors of
+/// X in the loop from the ones outside it. The new predecessors it gives other
+/// EH pads are blocks of X's cloned scope, which unwind to children of X and to
+/// EH pads that come after X, never to X or to an EH pad that unwinds into X.
+static bool cloneEHPadForLoop(MachineBasicBlock *EHPad,
+                              ArrayRef<MachineBasicBlock *> InLoopPreds,
+                              BlockSet &Blocks, BlockSet &ClonedEHPads,
+                              MachineFunction &MF) {
+  if (ClonedEHPads.count(EHPad))
+    return false;
+
+  MachineBasicBlock *ToClone = EHPad;
+  SmallVector<MachineBasicBlock *, 4> Preds(InLoopPreds);
+  auto IsOutside = [&](const MachineBasicBlock *MBB) {
+    return !llvm::is_contained(InLoopPreds, MBB);
+  };
+  SmallVector<MachineBasicBlock *, 4> InnerEHPads;
+  for (const MachineBasicBlock *Pred : InLoopPreds) {
+    if (!collectInnerEHPads(Pred, EHPad, InnerEHPads))
+      continue;
+    auto It = llvm::find_if(InnerEHPads, [&](const MachineBasicBlock *Inner) {
+      return llvm::any_of(Inner->predecessors(), IsOutside);
+    });
+    if (It == InnerEHPads.end())
+      continue;
+    ToClone = *It;
+    llvm::erase_if(Preds, [&](const MachineBasicBlock *MBB) {
+      return !MBB->isSuccessor(ToClone);
+    });
+    break;
+  }
+
+  SmallVector<MachineBasicBlock *, 8> Scope;
+  if (!collectEHPadScope(ToClone, Preds, Scope))
+    return false;
+  cloneEHPadScope(Scope, Preds, Blocks, ClonedEHPads, MF);
+  return true;
+}
+
+/// The error for a loop that cloneEHPadForLoop could not take EHPad out of.
+[[noreturn]] static void reportEHPadLoop(const MachineBasicBlock *EHPad,
+                                         const BlockSet &ClonedEHPads) {
+  StringRef Reason =
+      ClonedEHPads.contains(EHPad)
+          ? "a loop entered at a cloned EH pad is not supported"
+          : "a loop entered at an EH pad whose EH scope cannot be cloned on "
+            "its own is not supported";
+  reportFatalUsageError("in function " + EHPad->getParent()->getName() + ": " +
+                        Reason);
+}
+
+/// The predecessors of EHPad, a loop entry, that are in its loop.
+static SmallVector<MachineBasicBlock *, 4>
+getInLoopPredecessors(MachineBasicBlock *EHPad, const BlockSet &Blocks,
+                      const ReachabilityGraph &Graph) {
+  const unsigned SCCId = Graph.getSCCId(EHPad);
+  SmallVector<MachineBasicBlock *, 4> InLoopPreds;
+  for (MachineBasicBlock *Pred : EHPad->predecessors())
+    if (Blocks.count(Pred) && Graph.getSCCId(Pred) == SCCId &&
+        !llvm::is_contained(InLoopPreds, Pred))
+      InLoopPreds.push_back(Pred);
+  assert(!InLoopPreds.empty() &&
+         "EH pad loop entry must have an in-loop predecessor");
+  return InLoopPreds;
+}
+
 /// Fixes an irreducible SCC whose entries include an EH pad without routing
 /// exceptional edges through normal dispatch blocks: one EH pad entry gets its
-/// EH scope cloned once, for all of its same-SCC predecessors. External EH
-/// predecessors keep the original EH pad. The caller recomputes the SCCs and
-/// comes back for any other EH pad entry, so every predecessor seen here is in
-/// Graph.
+/// EH scope cloned once, for all of its same-SCC predecessors (or one inner EH
+/// pad does, see cloneEHPadForLoop). External EH predecessors keep the original
+/// EH pad. The caller recomputes the SCCs and comes back for any other EH pad
+/// entry, so every predecessor seen here is in Graph.
 ///
 /// The EH pad entry taken is the first, in block order, that no other EH pad
 /// entry unwinds into. Say the EH pad entry X unwinds into the EH pad entry Y.
 /// With Y cloned first, X unwinds to Y's clone. Cloning X then takes the
 /// original X out of the loop, and its unwind edge enters the loop at Y's
 /// clone. With X cloned first, both copies of X unwind to Y, and Y's clone
-/// takes only the edge from X's clone. An EH pad entry that is itself a clone
-/// is not cloned again.
+/// takes only the edge from X's clone.
 static void cloneEHPadEntriesForBackedges(const BlockSet &Entries,
                                           BlockSet &Blocks,
                                           BlockSet &ClonedEHPads,
@@ -574,31 +711,10 @@ static void cloneEHPadEntriesForBackedges(const BlockSet &Entries,
   });
   MachineBasicBlock *EHPadEntry = It == EHPads.end() ? EHPads.front() : *It;
 
-  if (ClonedEHPads.count(EHPadEntry))
-    reportFatalUsageError("irreducible control flow through a cloned EH pad "
-                          "is not supported");
-
-  const unsigned SCCId = Graph.getSCCId(EHPadEntry);
-  SmallVector<MachineBasicBlock *, 4> InLoopPreds;
-  for (MachineBasicBlock *Pred : EHPadEntry->predecessors()) {
-    if (!Blocks.count(Pred))
-      continue;
-    if (Graph.getSCCId(Pred) != SCCId)
-      continue;
-    if (!llvm::is_contained(InLoopPreds, Pred))
-      InLoopPreds.push_back(Pred);
-  }
-
-  assert(!InLoopPreds.empty() &&
-         "EH pad loop entry must have an in-loop predecessor");
-
-  SmallVector<MachineBasicBlock *, 8> Scope;
-  if (!collectEHPadScope(EHPadEntry, InLoopPreds, Scope))
-    reportFatalUsageError(
-        "irreducible control flow through an EH pad whose EH scope cannot be "
-        "cloned on its own is not supported");
-
-  cloneEHPadScope(Scope, InLoopPreds, Blocks, ClonedEHPads, MF);
+  if (!cloneEHPadForLoop(EHPadEntry,
+                         getInLoopPredecessors(EHPadEntry, Blocks, Graph),
+                         Blocks, ClonedEHPads, MF))
+    reportEHPadLoop(EHPadEntry, ClonedEHPads);
 }
 
 bool WebAssemblyFixIrreducibleControlFlow::processRegion(
@@ -658,27 +774,27 @@ bool WebAssemblyFixIrreducibleControlFlow::processRegion(
       // it from inside the loop are backedges to the header, and CFGStackify
       // cannot express them (the pad's try_table ends before the pad, so a
       // throw after the pad cannot reach it). Give those edges a clone of the
-      // pad and its EH scope, so the pad is no longer in the loop. Skipped, and
-      // the loop left as it is, when the scope cannot be cloned on its own
-      // (collectEHPadScope) or when the EH pad is itself a clone.
-      if (WasmEHPadClone && LoopEntry->isEHPad() &&
-          !ClonedEHPads.count(LoopEntry)) {
-        SmallVector<MachineBasicBlock *, 4> InLoopPreds;
-        const unsigned EntrySCC = Graph.getSCCId(LoopEntry);
-        for (MachineBasicBlock *Pred : LoopEntry->predecessors()) {
-          if (!Blocks.count(Pred) || Graph.getSCCId(Pred) != EntrySCC ||
-              llvm::is_contained(InLoopPreds, Pred))
-            continue;
-          InLoopPreds.push_back(Pred);
-        }
-        SmallVector<MachineBasicBlock *, 8> Scope;
-        if (!InLoopPreds.empty() &&
-            collectEHPadScope(LoopEntry, InLoopPreds, Scope)) {
-          cloneEHPadScope(Scope, InLoopPreds, Blocks, ClonedEHPads, MF);
+      // pad and its EH scope, so the pad is no longer in the loop.
+      //
+      // When that is not possible, it is an error, as for an irreducible loop:
+      // without assertions CFGStackify can emit a module that is not valid or
+      // that loses the exception. The loop is left as it is only when no
+      // exception reaches the pad from inside the loop, because an EH pad
+      // listed before it takes them all. Such a loop can compile correctly.
+      if (WasmEHPadClone && LoopEntry->isEHPad()) {
+        SmallVector<MachineBasicBlock *, 4> InLoopPreds =
+            getInLoopPredecessors(LoopEntry, Blocks, Graph);
+        if (cloneEHPadForLoop(LoopEntry, InLoopPreds, Blocks, ClonedEHPads,
+                              MF)) {
           FoundIrreducibility = true;
           Changed = true;
           break;
         }
+        SmallVector<MachineBasicBlock *, 4> InnerEHPads;
+        if (llvm::any_of(InLoopPreds, [&](const MachineBasicBlock *Pred) {
+              return collectInnerEHPads(Pred, LoopEntry, InnerEHPads);
+            }))
+          reportEHPadLoop(LoopEntry, ClonedEHPads);
       }
     }
 

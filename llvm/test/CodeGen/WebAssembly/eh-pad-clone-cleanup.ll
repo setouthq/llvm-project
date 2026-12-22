@@ -2,6 +2,8 @@
 ; RUN: llc < %s -mtriple=wasm32-unknown-unknown -wasm-enable-eh -exception-model=wasm -mattr=+exception-handling -wasm-use-legacy-eh=false -verify-machineinstrs -O2 | FileCheck %s --check-prefix=ASM
 ; RUN: llc < %s -mtriple=wasm32-unknown-unknown -wasm-enable-eh -exception-model=wasm -mattr=+exception-handling -wasm-use-legacy-eh=true -O0 | FileCheck %s --check-prefix=ASM
 ; RUN: llc < %s -mtriple=wasm32-unknown-unknown -wasm-enable-eh -exception-model=wasm -mattr=+exception-handling -wasm-use-legacy-eh=true -O2 | FileCheck %s --check-prefix=ASM
+; RUN: llc < %s -mtriple=wasm32-unknown-unknown -wasm-enable-eh -exception-model=wasm -mattr=+exception-handling -wasm-use-legacy-eh=true -O0 | llvm-mc -triple=wasm32-unknown-unknown -mattr=+exception-handling -o /dev/null
+; RUN: llc < %s -mtriple=wasm32-unknown-unknown -wasm-enable-eh -exception-model=wasm -mattr=+exception-handling -wasm-use-legacy-eh=true -O2 | llvm-mc -triple=wasm32-unknown-unknown -mattr=+exception-handling -o /dev/null
 ; RUN: llc < %s -mtriple=wasm32-unknown-unknown -wasm-enable-eh -exception-model=wasm -mattr=+exception-handling -wasm-use-legacy-eh=true -O0 -print-after=wasm-late-eh-prepare -stop-after=wasm-late-eh-prepare -o /dev/null 2>&1 | FileCheck %s --check-prefix=LEGACY
 ; RUN: llc < %s -mtriple=wasm32-unknown-unknown -wasm-enable-eh -exception-model=wasm -mattr=+exception-handling -wasm-use-legacy-eh=true -O2 -print-after=wasm-late-eh-prepare -stop-after=wasm-late-eh-prepare -o /dev/null 2>&1 | FileCheck %s --check-prefix=LEGACY
 ; RUN: llc < %s -mtriple=wasm32-unknown-unknown -wasm-enable-eh -exception-model=wasm -mattr=+exception-handling -wasm-use-legacy-eh=false -O0 -print-after=wasm-late-eh-prepare -stop-after=wasm-late-eh-prepare -o /dev/null 2>&1 | FileCheck %s --check-prefix=EXN
@@ -24,7 +26,9 @@
 ;
 ; The LEGACY and EXN checks are on the MIR after LateEHPrepare, where each
 ; rethrow's EH pad is settled. The ASM runs check that the whole pipeline
-; compiles.
+; compiles and that the printer finds no try, catch or delegate out of place.
+; The llvm-mc runs check the legacy output's block nesting, operand types and
+; branch depths.
 
 target triple = "wasm32-unknown-unknown"
 
@@ -35,7 +39,7 @@ declare i32 @__gxx_wasm_personality_v0(...)
 
 ; The cleanupret is in the EH pad's own block.
 ; ASM-LABEL: loophdr_cleanup:
-; ASM-NOT: Invalid depth
+; ASM-NOT: {{Invalid depth|mismatch|cannot target a loop}}
 ; ASM: end_function
 
 ; LEGACY-LABEL: # Machine code for function loophdr_cleanup:
@@ -87,7 +91,7 @@ exit:
 ; The cleanup spans three blocks and its cleanupret is in the last one, so the
 ; clone has to take the whole EH scope along, not only the EH pad.
 ; ASM-LABEL: loophdr_cleanup_blocks:
-; ASM-NOT: Invalid depth
+; ASM-NOT: {{Invalid depth|mismatch|cannot target a loop}}
 ; ASM: end_function
 
 ; LEGACY-LABEL: # Machine code for function loophdr_cleanup_blocks:
