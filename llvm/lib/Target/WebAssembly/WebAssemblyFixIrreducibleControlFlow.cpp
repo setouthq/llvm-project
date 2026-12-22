@@ -555,6 +555,9 @@ static bool unwindsInto(const MachineBasicBlock *From,
 /// EH pad without a catch instruction (a cleanup, or a catch that does not read
 /// the exception) gets a catch_all in LateEHPrepare. That pass also hoists a
 /// catch from a later block of the EH scope, so look at the whole scope here.
+/// A child scope's catchret is not followed, as in that pass, which finds no EH
+/// pad for a catch reached only that way. There is none: WasmEHPrepare puts the
+/// catch in the EH pad's own block.
 static bool canPassExceptionOn(const MachineBasicBlock *EHPad) {
   SmallPtrSet<const MachineBasicBlock *, 8> Visited;
   SmallVector<const MachineBasicBlock *, 8> Worklist;
@@ -574,23 +577,35 @@ static bool canPassExceptionOn(const MachineBasicBlock *EHPad) {
   return false;
 }
 
-/// Collects into InnerEHPads the EH pads that Pred, a predecessor of EHPad,
-/// lists before it: an exception from Pred goes to the first of them, and on to
-/// the next one when the catch does not take it. Returns false when one of them
-/// takes every exception, so none reaches EHPad from Pred.
+/// Collects into InnerEHPads the EH pads whose next unwind destination, as read
+/// from Pred's successors, changes when Pred gets a clone of EHPad or of an EH
+/// pad collected here: the ones that Pred, a predecessor of EHPad, lists before
+/// EHPad and after the last catch_all before EHPad. A catch_all has no use for
+/// its next unwind destination, and it keeps its place in the list, so the EH
+/// pads up to it are not collected.
+///
+/// Returns whether an exception from Pred can reach EHPad. It goes to the first
+/// EH pad in the list, and on to the next one when the catch does not take it,
+/// so none gets past a catch_all. The EH pads behind a catch_all are collected
+/// all the same: exceptions can reach them from their other predecessors, and
+/// CFGStackify may read their next unwind destination from Pred.
 static bool
 collectInnerEHPads(const MachineBasicBlock *Pred,
                    const MachineBasicBlock *EHPad,
                    SmallVectorImpl<MachineBasicBlock *> &InnerEHPads) {
+  bool ReachesEHPad = true;
   InnerEHPads.clear();
   for (MachineBasicBlock *Succ : Pred->successors()) {
     if (Succ == EHPad)
-      return true;
+      return ReachesEHPad;
     if (!Succ->isEHPad())
       continue;
-    if (!canPassExceptionOn(Succ))
-      return false;
-    InnerEHPads.push_back(Succ);
+    if (canPassExceptionOn(Succ)) {
+      InnerEHPads.push_back(Succ);
+    } else {
+      InnerEHPads.clear();
+      ReachesEHPad = false;
+    }
   }
   llvm_unreachable("EHPad is not a successor of Pred");
 }
@@ -614,6 +629,10 @@ collectInnerEHPads(const MachineBasicBlock *Pred,
 /// blocks that unwind to it. After that, each copy of X has one next unwind
 /// destination.
 ///
+/// This holds too when the inside block lists a catch_all before X. Its own
+/// exceptions never get to X then, but the outside block's do, and X would have
+/// the same two next unwind destinations.
+///
 /// X may be a clone. This still ends. Each such step parts the predecessors of
 /// X in the loop from the ones outside it. The new predecessors it gives other
 /// EH pads are blocks of X's cloned scope, which unwind to children of X and to
@@ -632,8 +651,7 @@ static bool cloneEHPadForLoop(MachineBasicBlock *EHPad,
   };
   SmallVector<MachineBasicBlock *, 4> InnerEHPads;
   for (const MachineBasicBlock *Pred : InLoopPreds) {
-    if (!collectInnerEHPads(Pred, EHPad, InnerEHPads))
-      continue;
+    collectInnerEHPads(Pred, EHPad, InnerEHPads);
     auto It = llvm::find_if(InnerEHPads, [&](const MachineBasicBlock *Inner) {
       return llvm::any_of(Inner->predecessors(), IsOutside);
     });
