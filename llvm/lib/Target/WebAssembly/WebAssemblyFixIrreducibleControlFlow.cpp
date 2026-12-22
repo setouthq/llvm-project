@@ -610,10 +610,30 @@ collectInnerEHPads(const MachineBasicBlock *Pred,
   llvm_unreachable("EHPad is not a successor of Pred");
 }
 
+/// Whether an exception from Pred, a predecessor of EHPad, can reach EHPad.
+static bool exceptionReaches(const MachineBasicBlock *Pred,
+                             const MachineBasicBlock *EHPad) {
+  SmallVector<MachineBasicBlock *, 4> InnerEHPads;
+  return collectInnerEHPads(Pred, EHPad, InnerEHPads);
+}
+
+/// The error for a loop that cloneEHPadForLoop could not take EHPad out of.
+[[noreturn]] static void reportEHPadLoop(const MachineBasicBlock *EHPad,
+                                         const BlockSet &ClonedEHPads) {
+  StringRef Reason =
+      ClonedEHPads.contains(EHPad)
+          ? "a loop entered at a cloned EH pad is not supported"
+          : "a loop entered at an EH pad whose EH scope cannot be cloned on "
+            "its own is not supported";
+  reportFatalUsageError("in function " + EHPad->getParent()->getName() + ": " +
+                        Reason);
+}
+
 /// Makes one clone towards taking EHPad, an entry of a loop, out of that loop.
 /// InLoopPreds are EHPad's predecessors in the loop. The caller recomputes the
 /// SCCs after each clone and comes back while EHPad is still a loop entry.
-/// Returns false, with nothing changed, when the clone cannot be made.
+/// Returns false, with nothing changed, when EHPad cannot be cloned. Reports an
+/// error when an inner EH pad has to be cloned first and cannot be.
 ///
 /// The clone is EHPad's, unless an inner EH pad X that InLoopPreds list before
 /// EHPad is also unwound to from outside InLoopPreds:
@@ -633,6 +653,20 @@ collectInnerEHPads(const MachineBasicBlock *Pred,
 /// exceptions never get to X then, but the outside block's do, and X would have
 /// the same two next unwind destinations.
 ///
+/// When no exception from any predecessor of X, in the loop or not, reaches X,
+/// the next unwind destination of X does not matter, and X stays as it is.
+/// Cloning it could break a loop that is left alone and compiles correctly. The
+/// next inner EH pad can still need a clone: a block that does not list X may
+/// unwind to it.
+///
+/// When an exception does reach X and X's EH scope cannot be cloned, it is an
+/// error, also when no exception from inside the loop reaches EHPad. If X is in
+/// the loop, it is an entry that cannot be cloned itself. If not, CFGSort puts
+/// the original EHPad before the loop, and X, which the loop unwinds to, after
+/// it. So EHPad and its clone both come before X, and no try around X can lead
+/// to either. X can be outside the loop because a child catchswitch may unwind
+/// to the caller when X itself unwinds to EHPad.
+///
 /// X may be a clone. This still ends. Each such step parts the predecessors of
 /// X in the loop from the ones outside it. The new predecessors it gives other
 /// EH pads are blocks of X's cloned scope, which unwind to children of X and to
@@ -644,43 +678,35 @@ static bool cloneEHPadForLoop(MachineBasicBlock *EHPad,
   if (ClonedEHPads.count(EHPad))
     return false;
 
-  MachineBasicBlock *ToClone = EHPad;
-  SmallVector<MachineBasicBlock *, 4> Preds(InLoopPreds);
   auto IsOutside = [&](const MachineBasicBlock *MBB) {
     return !llvm::is_contained(InLoopPreds, MBB);
   };
+  SmallVector<MachineBasicBlock *, 8> Scope;
   SmallVector<MachineBasicBlock *, 4> InnerEHPads;
   for (const MachineBasicBlock *Pred : InLoopPreds) {
     collectInnerEHPads(Pred, EHPad, InnerEHPads);
-    auto It = llvm::find_if(InnerEHPads, [&](const MachineBasicBlock *Inner) {
-      return llvm::any_of(Inner->predecessors(), IsOutside);
-    });
-    if (It == InnerEHPads.end())
-      continue;
-    ToClone = *It;
-    llvm::erase_if(Preds, [&](const MachineBasicBlock *MBB) {
-      return !MBB->isSuccessor(ToClone);
-    });
-    break;
+    for (MachineBasicBlock *Inner : InnerEHPads) {
+      auto Reaches = [&](const MachineBasicBlock *MBB) {
+        return exceptionReaches(MBB, Inner);
+      };
+      if (llvm::none_of(Inner->predecessors(), IsOutside) ||
+          llvm::none_of(Inner->predecessors(), Reaches))
+        continue;
+      SmallVector<MachineBasicBlock *, 4> InnerPreds(InLoopPreds);
+      llvm::erase_if(InnerPreds, [&](const MachineBasicBlock *MBB) {
+        return !MBB->isSuccessor(Inner);
+      });
+      if (!collectEHPadScope(Inner, InnerPreds, Scope))
+        reportEHPadLoop(EHPad, ClonedEHPads);
+      cloneEHPadScope(Scope, InnerPreds, Blocks, ClonedEHPads, MF);
+      return true;
+    }
   }
 
-  SmallVector<MachineBasicBlock *, 8> Scope;
-  if (!collectEHPadScope(ToClone, Preds, Scope))
+  if (!collectEHPadScope(EHPad, InLoopPreds, Scope))
     return false;
-  cloneEHPadScope(Scope, Preds, Blocks, ClonedEHPads, MF);
+  cloneEHPadScope(Scope, InLoopPreds, Blocks, ClonedEHPads, MF);
   return true;
-}
-
-/// The error for a loop that cloneEHPadForLoop could not take EHPad out of.
-[[noreturn]] static void reportEHPadLoop(const MachineBasicBlock *EHPad,
-                                         const BlockSet &ClonedEHPads) {
-  StringRef Reason =
-      ClonedEHPads.contains(EHPad)
-          ? "a loop entered at a cloned EH pad is not supported"
-          : "a loop entered at an EH pad whose EH scope cannot be cloned on "
-            "its own is not supported";
-  reportFatalUsageError("in function " + EHPad->getParent()->getName() + ": " +
-                        Reason);
 }
 
 /// The predecessors of EHPad, a loop entry, that are in its loop.
@@ -799,6 +825,7 @@ bool WebAssemblyFixIrreducibleControlFlow::processRegion(
       // that loses the exception. The loop is left as it is only when no
       // exception reaches the pad from inside the loop, because an EH pad
       // listed before it takes them all. Such a loop can compile correctly.
+      // (cloneEHPadForLoop reports the error for an inner EH pad itself.)
       if (WasmEHPadClone && LoopEntry->isEHPad()) {
         SmallVector<MachineBasicBlock *, 4> InLoopPreds =
             getInLoopPredecessors(LoopEntry, Blocks, Graph);
@@ -808,9 +835,8 @@ bool WebAssemblyFixIrreducibleControlFlow::processRegion(
           Changed = true;
           break;
         }
-        SmallVector<MachineBasicBlock *, 4> InnerEHPads;
         if (llvm::any_of(InLoopPreds, [&](const MachineBasicBlock *Pred) {
-              return collectInnerEHPads(Pred, LoopEntry, InnerEHPads);
+              return exceptionReaches(Pred, LoopEntry);
             }))
           reportEHPadLoop(LoopEntry, ClonedEHPads);
       }

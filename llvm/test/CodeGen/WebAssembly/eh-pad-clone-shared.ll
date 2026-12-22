@@ -9,9 +9,9 @@
 ; Retry loops entered at an EH pad, where a block of the loop that unwinds into
 ; the EH pad is an EH pad itself (a cleanup), where several blocks unwind into
 ; it, where the loop has two EH pad entries, or where an inner EH pad is shared
-; with code outside the loop, also behind a catch_all. FixIrreducibleControlFlow
-; makes one clone of an EH pad for all the blocks of the loop that unwind into
-; it.
+; with code outside the loop, also behind a catch_all, or cannot be cloned but
+; is reached by no exception. FixIrreducibleControlFlow makes one clone of an EH
+; pad for all the blocks of the loop that unwind into it.
 ;
 ; The ON run follows the unwind edges after the pass: which copy of each EH pad
 ; a block names. In a successor list the normal destination comes first, then
@@ -412,6 +412,166 @@ any:
   %ap = catchpad within %as [ptr null]
   call void @mark(i32 87) [ "funclet"(token %ap) ]
   catchret from %ap to label %exit
+
+exit:
+  ret void
+}
+
+; %inner cannot be cloned: its child catchpad %z returns into its EH scope. %z's
+; catchswitch unwinds to the caller, which the IR verifier allows, so %inner is
+; not in the loop. Both blocks that list %inner list the catch_all %any first,
+; so no exception reaches %inner and its next unwind destination does not
+; matter. It stays as it is, and the catchpad that heads the loop is cloned.
+; This is not an error.
+; ASM-LABEL: loophdr_shared_inner_not_reached:
+; ASM-NOT: {{Invalid depth|mismatch|cannot target a loop}}
+; ASM: end_function
+
+; ON-LABEL: # Machine code for function loophdr_shared_inner_not_reached:
+; ON: bb.{{[0-9]+}}.entry:
+; ON: successors: %bb.{{[0-9]+}}{{[^,]*}}, %bb.[[A:[0-9]+]]{{[^,]*}}, %bb.[[X:[0-9]+]]{{[^,]*}}, %bb.[[Y:[0-9]+]]{{(\(.*)?$}}
+; ON: bb.[[A]].any (landing-pad
+; ON: bb.[[X]].inner (landing-pad
+; ON: bb.{{[0-9]+}}.z (landing-pad
+; ON: bb.[[Y]].catch.start (landing-pad
+; ON: bb.{{[0-9]+}}.retry:
+; ON: successors: %bb.{{[0-9]+}}{{[^,]*}}, %bb.[[A]]{{[^,]*}}, %bb.[[X]]{{[^,]*}}, %bb.[[Y2:[0-9]+]]{{(\(.*)?$}}
+; ON: bb.[[Y2]].catch.start (landing-pad
+; ON: bb.{{[0-9]+}}.retry2:
+; ON: successors: %bb.{{[0-9]+}}{{[^,]*}}, %bb.[[Y2]]{{(\(.*)?$}}
+; ON-NOT: (landing-pad
+; ON: # End machine code for function loophdr_shared_inner_not_reached.
+define void @loophdr_shared_inner_not_reached() personality ptr @__gxx_wasm_personality_v0 {
+entry:
+  invoke void @foo() to label %exit unwind label %any.dispatch
+
+any.dispatch:
+  %as = catchswitch within none [label %any] unwind label %inner.dispatch
+
+any:
+  %ap = catchpad within %as [ptr null]
+  call void @mark(i32 87) [ "funclet"(token %ap) ]
+  catchret from %ap to label %exit
+
+inner.dispatch:
+  %is = catchswitch within none [label %inner] unwind label %catch.dispatch
+
+inner:
+  %ip = catchpad within %is [ptr null]
+  %ie = call ptr @llvm.wasm.get.exception(token %ip)
+  invoke void @bar() [ "funclet"(token %ip) ]
+          to label %inner.cont unwind label %z.dispatch
+
+z.dispatch:
+  %zs = catchswitch within %ip [label %z] unwind to caller
+
+z:
+  %zp = catchpad within %zs [ptr null]
+  %ze = call ptr @llvm.wasm.get.exception(token %zp)
+  catchret from %zp to label %inner.cont
+
+inner.cont:
+  catchret from %ip to label %exit
+
+catch.dispatch:
+  %cs = catchswitch within none [label %catch.start] unwind to caller
+
+catch.start:
+  %cp = catchpad within %cs [ptr null]
+  %e = call ptr @llvm.wasm.get.exception(token %cp)
+  call void @mark(i32 89) [ "funclet"(token %cp) ]
+  catchret from %cp to label %retry
+
+retry:
+  invoke void @bar() to label %retry2 unwind label %any.dispatch
+
+retry2:
+  invoke void @bar() to label %exit unwind label %catch.dispatch
+
+exit:
+  ret void
+}
+
+; Two shared inner EH pads in an irreducible loop. %inner is as above: it cannot
+; be cloned, and no exception reaches it. The next one, %mid, is reached from
+; %entry2, which does not list %inner, and an exception without the C++ tag has
+; to go on to the catchpad from there. So %inner is passed over, but %mid is
+; still cloned before the catchpad.
+; ASM-LABEL: retry_two_shared_inner:
+; ASM-NOT: {{Invalid depth|mismatch|cannot target a loop}}
+; ASM: end_function
+
+; ON-LABEL: # Machine code for function retry_two_shared_inner:
+; ON: bb.{{[0-9]+}}.entry:
+; ON: successors: %bb.{{[0-9]+}}{{[^,]*}}, %bb.[[A:[0-9]+]]{{[^,]*}}, %bb.[[X:[0-9]+]]{{[^,]*}}, %bb.[[M:[0-9]+]]{{[^,]*}}, %bb.[[Y:[0-9]+]]{{(\(.*)?$}}
+; ON: bb.{{[0-9]+}}.entry2:
+; ON: successors: %bb.{{[0-9]+}}{{[^,]*}}, %bb.[[M]]{{[^,]*}}, %bb.[[Y]]{{(\(.*)?$}}
+; ON: bb.[[A]].any (landing-pad
+; ON: bb.[[X]].inner (landing-pad
+; ON: bb.{{[0-9]+}}.z (landing-pad
+; ON: bb.[[M]].mid (landing-pad
+; ON: bb.[[Y]].catch.start (landing-pad
+; ON: bb.{{[0-9]+}}.retry:
+; ON: successors: %bb.{{[0-9]+}}{{[^,]*}}, %bb.[[A]]{{[^,]*}}, %bb.[[X]]{{[^,]*}}, %bb.[[M2:[0-9]+]]{{[^,]*}}, %bb.[[Y2:[0-9]+]]{{(\(.*)?$}}
+; ON: bb.[[Y2]].catch.start (landing-pad
+; ON: bb.[[M2]].mid (landing-pad
+; ON-NOT: (landing-pad
+; ON: # End machine code for function retry_two_shared_inner.
+define void @retry_two_shared_inner() personality ptr @__gxx_wasm_personality_v0 {
+entry:
+  invoke void @foo() to label %entry2 unwind label %any.dispatch
+
+entry2:
+  invoke void @foo() to label %retry unwind label %mid.dispatch
+
+any.dispatch:
+  %as = catchswitch within none [label %any] unwind label %inner.dispatch
+
+any:
+  %ap = catchpad within %as [ptr null]
+  call void @mark(i32 87) [ "funclet"(token %ap) ]
+  catchret from %ap to label %exit
+
+inner.dispatch:
+  %is = catchswitch within none [label %inner] unwind label %mid.dispatch
+
+inner:
+  %ip = catchpad within %is [ptr null]
+  %ie = call ptr @llvm.wasm.get.exception(token %ip)
+  invoke void @bar() [ "funclet"(token %ip) ]
+          to label %inner.cont unwind label %z.dispatch
+
+z.dispatch:
+  %zs = catchswitch within %ip [label %z] unwind to caller
+
+z:
+  %zp = catchpad within %zs [ptr null]
+  %ze = call ptr @llvm.wasm.get.exception(token %zp)
+  catchret from %zp to label %inner.cont
+
+inner.cont:
+  catchret from %ip to label %exit
+
+mid.dispatch:
+  %ms = catchswitch within none [label %mid] unwind label %catch.dispatch
+
+mid:
+  %mp = catchpad within %ms [ptr null]
+  %me = call ptr @llvm.wasm.get.exception(token %mp)
+  call void @mark(i32 88) [ "funclet"(token %mp) ]
+  catchret from %mp to label %exit
+
+catch.dispatch:
+  %cs = catchswitch within none [label %catch.start] unwind to caller
+
+catch.start:
+  %cp = catchpad within %cs [ptr null]
+  %e = call ptr @llvm.wasm.get.exception(token %cp)
+  call void @mark(i32 89) [ "funclet"(token %cp) ]
+  catchret from %cp to label %retry
+
+retry:
+  invoke void @bar() to label %exit unwind label %any.dispatch
 
 exit:
   ret void
