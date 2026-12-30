@@ -7,7 +7,7 @@
 # RUN: llvm-mc -filetype=obj -triple=wasm32-unknown-unknown other.s -o other.o
 # RUN: llvm-mc -filetype=obj -triple=wasm32-unknown-unknown work.s -o work.o
 # RUN: llvm-mc -filetype=obj -triple=wasm32-unknown-unknown lib.s -o lib.o
-# RUN: llvm-mc -filetype=obj -triple=wasm32-unknown-unknown -mattr=+reference-types tables.s -o tables.o
+# RUN: llvm-mc -filetype=obj -triple=wasm32-unknown-unknown -mattr=+reference-types,+tail-call tables.s -o tables.o
 # RUN: llvm-ar rcs work.a work.o
 # RUN: llvm-ar rcs lib.a lib.o
 
@@ -55,6 +55,19 @@
 #  SIZE-NEXT:           Maximum:         0x5
 #       SIZE:   - Type:            ELEM
 #       SIZE:         Functions:       [ 2, 3, 0, 1 ]
+
+## So do table.get and table.copy, also if the function table is the second of
+## the two tables that an instruction names.
+# RUN: wasm-ld --verbose -z stable-layout -o get.wasm main.o other.o work.a lib.a tables.o --export=get 2>&1 | FileCheck %s --check-prefix=NO-ROOM
+# RUN: obj2yaml get.wasm | FileCheck %s --check-prefix=SEEN
+# RUN: wasm-ld --verbose -z stable-layout -o copy.wasm main.o other.o work.a lib.a tables.o --export=copy 2>&1 | FileCheck %s --check-prefix=NO-ROOM
+# RUN: obj2yaml copy.wasm | FileCheck %s --check-prefix=SEEN
+#       SEEN:   - Type:            TABLE
+#   SEEN-NOT:           Minimum:         0x100
+#       SEEN:           Minimum:         0x5
+#  SEEN-NEXT:           Maximum:         0x5
+#   SEEN-NOT:           Minimum:         0x100
+#       SEEN:   - Type:            MEMORY
 
 ## The option can be repeated.  A name that is not in the link is reported with
 ## --verbose.  The outputs that are compared have one name, because it is part of
@@ -364,6 +377,8 @@ lib_zero:
 .tabletype __indirect_function_table, funcref
 .tabletype other_table, externref
 other_table:
+.tabletype copy_table, funcref
+copy_table:
 
 .globl calls
 calls:
@@ -372,6 +387,8 @@ calls:
   call_indirect __indirect_function_table, () -> ()
   table.size other_table
   drop
+  i32.const 0
+  return_call_indirect __indirect_function_table, () -> ()
   end_function
 
 .globl size
@@ -379,4 +396,21 @@ size:
   .functype size () -> ()
   table.size __indirect_function_table
   drop
+  end_function
+
+.globl get
+get:
+  .functype get () -> ()
+  i32.const 0
+  table.get __indirect_function_table
+  drop
+  end_function
+
+.globl copy
+copy:
+  .functype copy () -> ()
+  i32.const 0
+  i32.const 0
+  i32.const 0
+  table.copy copy_table, __indirect_function_table
   end_function

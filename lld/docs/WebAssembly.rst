@@ -77,6 +77,10 @@ WebAssembly-specific options:
   needs a little more memory.  The output depends only on the inputs and the
   options.
 
+  Each of these objects, and each of the named archives, has up to three data
+  segments of its own.  A program with tens of thousands of such objects can
+  exceed the number of data segments that an engine accepts.
+
   The size of the table is rounded up to a multiple of 256 entries, unless a
   function of the output uses the table in an instruction other than an indirect
   call, such as ``table.size`` or ``table.get``.  The additional entries are null.
