@@ -81,11 +81,13 @@
 #      STABLE:   - Type:            TABLE
 #      STABLE:           Minimum:         0x100
 # STABLE-NEXT:           Maximum:         0x100
-## __data_end and __heap_base are multiples of 64 KiB.
+## __data_end and __heap_base are multiples of 64 KiB.  Nothing uses
+## __stack_pointer, so there is no global for it.
 #      STABLE:   - Type:            GLOBAL
-#      STABLE:           Value:           65536
 #      STABLE:           Value:           131072
 #      STABLE:           Value:           131072
+#  STABLE-NOT:           Value:
+#      STABLE:   - Type:            EXPORT
 #      STABLE:   - Type:            ELEM
 #       FIRST:         Functions:       [ 3, 2, 0, 1 ]
 #      EDITED:         Functions:       [ 4, 3, 0, 1, 2 ]

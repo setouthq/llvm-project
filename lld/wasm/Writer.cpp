@@ -22,6 +22,7 @@
 #include "lld/Common/Strings.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/MapVector.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringMap.h"
@@ -848,18 +849,19 @@ void Writer::calculateImports() {
 
   // Nearly every function calls some of these.  Keep their indexes the same
   // whatever else the program imports.
+  SmallPtrSet<Symbol *, 4> imported;
   if (ctx.arg.stableLayout && ctx.arg.libcallThreadContext)
     for (StringRef name :
          {"__wasm_set_tls_base", "__wasm_get_tls_base",
           "__wasm_get_stack_pointer", "__wasm_set_stack_pointer"})
       if (Symbol *sym = symtab->find(name))
-        if (shouldImport(sym))
+        if (shouldImport(sym) && imported.insert(sym).second)
           out.importSec->addImport(sym);
 
   for (Symbol *sym : symtab->symbols()) {
     if (!shouldImport(sym))
       continue;
-    if (sym == ctx.sym.indirectFunctionTable)
+    if (sym == ctx.sym.indirectFunctionTable || imported.contains(sym))
       continue;
     LLVM_DEBUG(dbgs() << "import: " << sym->getName() << "\n");
     out.importSec->addImport(sym);

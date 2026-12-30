@@ -121,6 +121,7 @@
 
 #--- main.s
 .functype lib_func () -> ()
+.globaltype __stack_pointer, i32
 
 .globl _start
 _start:
@@ -138,6 +139,8 @@ _start:
   i32.const main_table
   drop
   i32.const main_strings
+  drop
+  global.get __stack_pointer
   drop
   call lib_func
   end_function
