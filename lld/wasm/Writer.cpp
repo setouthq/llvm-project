@@ -45,6 +45,15 @@ namespace lld::wasm {
 static constexpr int stackAlignment = 16;
 static constexpr int heapAlignment = 16;
 
+// For -z stable-layout.  The data of a file that is expected to change starts
+// at a multiple of this (log2), so that it can grow a little without moving
+// the data behind it.
+static constexpr uint32_t stableSegmentAlignment = 10;
+// The end of the data, which the heap follows, is a multiple of this ...
+static constexpr uint64_t stableDataEndAlignment = 65536;
+// ... and the number of entries in the function table a multiple of this.
+static constexpr uint64_t stableTableAlignment = 256;
+
 namespace {
 
 // The writer writes a SymbolTable result to a file.
@@ -319,6 +328,34 @@ void Writer::writeBuildId() {
   out.buildIdSec->writeBuildId(buildId);
 }
 
+// With -z stable-layout the data and the function table entries of the files
+// are in three groups, one behind the other.  A change moves nothing in the
+// groups before it, so the files that are expected to change most often come
+// last.
+//
+//  0: all other files, and everything without the option
+//  1: the archives named by the option
+//  2: objects that were given directly
+static uint32_t getStableLayoutGroup(const ObjFile *file) {
+  if (!ctx.arg.stableLayout)
+    return 0;
+  if (file->archiveName.empty())
+    return 2;
+  return ctx.arg.stableLayoutArchives.contains(file->archiveName) ? 1 : 0;
+}
+
+// The order in which files get their data addresses and function table entries.
+// This is the order of the link except with -z stable-layout.  The order of the
+// link itself must not change: it decides which definition of a symbol is used
+// and in which order constructors run.
+static SmallVector<ObjFile *, 0> getLayoutOrder() {
+  SmallVector<ObjFile *, 0> files = ctx.objectFiles;
+  llvm::stable_sort(files, [](const ObjFile *a, const ObjFile *b) {
+    return getStableLayoutGroup(a) < getStableLayoutGroup(b);
+  });
+  return files;
+}
+
 static void setGlobalPtr(DefinedGlobal *g, uint64_t memoryPtr) {
   LLVM_DEBUG(dbgs() << "setGlobalPtr " << g->getName() << " -> " << memoryPtr
                     << "\n");
@@ -344,6 +381,15 @@ static void checkPageAligned(StringRef name, uint64_t value) {
 // This can be useful since it means that stack overflow traps immediately
 // rather than overwriting global data, but also increases code size since all
 // static data loads and stores requires larger offsets.
+//
+// With -z stable-layout the data comes in this order (see
+// createOutputSegments), so that a change to one of the files that are expected
+// to change leaves the addresses of most other data as they are:
+//
+//  - data and BSS data of all other files
+//  - segments that hold data of any file: TLS data and named segments
+//  - data and BSS data of the archives named by the option, with gaps
+//  - data and BSS data of the objects that were given directly, with gaps
 void Writer::layoutMemory() {
   uint64_t memoryPtr = 0;
 
@@ -438,6 +484,9 @@ void Writer::layoutMemory() {
                 "__wasm_init_memory_flag", memoryPtr, 4, 4));
     memoryPtr += 4;
   }
+
+  if (ctx.arg.stableLayout)
+    memoryPtr = alignTo(memoryPtr, stableDataEndAlignment);
 
   if (ctx.sym.dataEnd)
     ctx.sym.dataEnd->setVA(memoryPtr);
@@ -797,6 +846,16 @@ void Writer::calculateImports() {
       shouldImport(ctx.sym.indirectFunctionTable))
     out.importSec->addImport(ctx.sym.indirectFunctionTable);
 
+  // Nearly every function calls some of these.  Keep their indexes the same
+  // whatever else the program imports.
+  if (ctx.arg.stableLayout && ctx.arg.libcallThreadContext)
+    for (StringRef name :
+         {"__wasm_set_tls_base", "__wasm_get_tls_base",
+          "__wasm_get_stack_pointer", "__wasm_set_stack_pointer"})
+      if (Symbol *sym = symtab->find(name))
+        if (shouldImport(sym))
+          out.importSec->addImport(sym);
+
   for (Symbol *sym : symtab->symbols()) {
     if (!shouldImport(sym))
       continue;
@@ -971,6 +1030,9 @@ static void finalizeIndirectFunctionTable() {
   }
 
   uint32_t tableSize = ctx.arg.tableBase + out.elemSec->numEntries();
+  // The spare entries are null, so calling one traps, as it does without them.
+  if (ctx.arg.stableLayout && ctx.sym.indirectFunctionTable->isDefined())
+    tableSize = alignTo(tableSize, stableTableAlignment);
   WasmLimits limits = {0, tableSize, 0, 0};
   if (ctx.sym.indirectFunctionTable->isDefined() && !ctx.arg.growableTable) {
     limits.Flags |= WASM_LIMITS_FLAG_HAS_MAX;
@@ -983,7 +1045,7 @@ static void finalizeIndirectFunctionTable() {
 
 static void scanRelocations() {
   SmallVector<NonTLSRelocation, 0> nonTLS;
-  for (ObjFile *file : ctx.objectFiles) {
+  for (ObjFile *file : getLayoutOrder()) {
     LLVM_DEBUG(dbgs() << "scanRelocations: " << file->getName() << "\n");
     for (InputChunk *chunk : file->functions)
       scanRelocations(chunk, nonTLS);
@@ -1055,6 +1117,14 @@ static StringRef getOutputDataSegmentName(const InputChunk &seg) {
   return seg.name;
 }
 
+// Whether -z stable-layout may give each file an output segment of this name.
+// The segments left out must stay in one piece: TLS data is addressed relative
+// to one base, and __start_/__stop_ symbols describe a single segment.
+static bool canSplitByFile(StringRef name) {
+  return name.starts_with(".rodata") || name.starts_with(".data") ||
+         name.starts_with(".bss");
+}
+
 OutputSegment *Writer::createOutputSegment(StringRef name) {
   LLVM_DEBUG(dbgs() << "new segment: " << name << "\n");
   OutputSegment *s = make<OutputSegment>(name);
@@ -1074,7 +1144,20 @@ OutputSegment *Writer::createOutputSegment(StringRef name) {
 }
 
 void Writer::createOutputSegments() {
-  for (ObjFile *file : ctx.objectFiles) {
+  // With -z stable-layout the files of groups 1 and 2 have output segments of
+  // their own.  The members of an archive share theirs.
+  using SegmentMap = llvm::SmallDenseMap<StringRef, OutputSegment *>;
+  llvm::StringMap<SegmentMap> archiveSegments;
+
+  for (ObjFile *file : getLayoutOrder()) {
+    SegmentMap objectSegments;
+    SegmentMap *ownSegments = nullptr;
+    uint32_t group = getStableLayoutGroup(file);
+    if (group != 0)
+      ownSegments = file->archiveName.empty()
+                        ? &objectSegments
+                        : &archiveSegments[file->archiveName];
+
     for (InputChunk *segment : file->segments) {
       if (!segment->live)
         continue;
@@ -1085,6 +1168,14 @@ void Writer::createOutputSegments() {
       // include them individually.
       if (ctx.arg.relocatable && !segment->getComdatName().empty()) {
         s = createOutputSegment(name);
+      } else if (ownSegments && canSplitByFile(name)) {
+        OutputSegment *&own = (*ownSegments)[name];
+        if (!own) {
+          own = createOutputSegment(name);
+          own->stableLayoutGroup = group;
+          own->alignment = stableSegmentAlignment;
+        }
+        s = own;
       } else {
         if (!segmentMap.contains(name))
           segmentMap[name] = createOutputSegment(name);
@@ -1099,17 +1190,24 @@ void Writer::createOutputSegments() {
   // case `combineActiveOutputSegments` is used. When combined the relative
   // address of the data segment must be 0 (to be compatible with PIC and a
   // lack of extended-const).
+  auto order = [](const OutputSegment *s) {
+    int rank = StringSwitch<int>(s->name)
+                   .StartsWith(".rodata", 0)
+                   .StartsWith(".data", 1)
+                   .StartsWith(".tdata", 3)
+                   .StartsWith(".bss", 4)
+                   .Default(2);
+    if (!ctx.arg.stableLayout)
+      return rank;
+    // First what only the files of group 0 are in, then what any file can be
+    // in, then group 1 and then group 2.
+    if (s->stableLayoutGroup != 0)
+      return rank + 10 * static_cast<int>(s->stableLayoutGroup);
+    return canSplitByFile(s->name) ? rank : rank + 5;
+  };
   llvm::stable_sort(segments,
-                    [](const OutputSegment *a, const OutputSegment *b) {
-                      auto order = [](StringRef name) {
-                        return StringSwitch<int>(name)
-                            .StartsWith(".rodata", 0)
-                            .StartsWith(".data", 1)
-                            .StartsWith(".tdata", 3)
-                            .StartsWith(".bss", 4)
-                            .Default(2);
-                      };
-                      return order(a->name) < order(b->name);
+                    [&](const OutputSegment *a, const OutputSegment *b) {
+                      return order(a) < order(b);
                     });
 
   for (size_t i = 0; i < segments.size(); ++i)
@@ -1841,6 +1939,15 @@ void Writer::run() {
 
   log("-- populateTargetFeatures");
   populateTargetFeatures();
+
+  // Now it is known whether .bss segments are part of the output.  If they are
+  // not they have no index, and with -z stable-layout others follow them.
+  if (ctx.arg.stableLayout) {
+    uint32_t index = 0;
+    for (OutputSegment *seg : segments)
+      if (seg->requiredInBinary())
+        seg->index = index++;
+  }
 
   // When outputting PIC code each segment lives at at fixes offset from the
   // `__memory_base` import.  Unless we support the extended const expression we

@@ -34,6 +34,10 @@ public:
 
   StringRef name;
   bool isBss = false;
+  // With -z stable-layout, the group of files whose data this is (see
+  // getStableLayoutGroup in Writer.cpp).  In a group other than 0 it is the
+  // data of one object or of all members of one archive.
+  uint32_t stableLayoutGroup = 0;
   uint32_t index = 0;
   uint32_t linkingFlags = 0;
   uint32_t initFlags = 0;

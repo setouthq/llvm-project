@@ -594,6 +594,18 @@ static void readConfigs(opt::InputArgList &args) {
   ctx.arg.stripAll = args.hasArg(OPT_strip_all);
   ctx.arg.stripDebug = args.hasArg(OPT_strip_debug);
   ctx.arg.stackFirst = args.hasFlag(OPT_stack_first, OPT_no_stack_first, true);
+  for (auto *arg : args.filtered(OPT_z)) {
+    StringRef s = arg->getValue();
+    if (s.consume_front("stable-layout=")) {
+      ctx.arg.stableLayout = true;
+      ctx.arg.stableLayoutArchives.insert(s);
+    } else if (s == "stable-layout") {
+      ctx.arg.stableLayout = true;
+    } else if (s == "nostable-layout") {
+      ctx.arg.stableLayout = false;
+      ctx.arg.stableLayoutArchives.clear();
+    }
+  }
   ctx.arg.trace = args.hasArg(OPT_trace);
   ctx.arg.thinLTOCacheDir = args.getLastArgValue(OPT_thinlto_cache_dir);
   ctx.arg.thinLTOCachePolicy = CHECK(
@@ -706,6 +718,13 @@ static void readConfigs(opt::InputArgList &args) {
   std::tie(ctx.arg.buildId, ctx.arg.buildIdVector) = getBuildId(args);
 }
 
+static void disableStableLayout(StringRef reason) {
+  if (!ctx.arg.stableLayout)
+    return;
+  log("-z stable-layout has no effect with " + reason);
+  ctx.arg.stableLayout = false;
+}
+
 // Some Config members do not directly correspond to any particular
 // command line options, but computed based on other Config values.
 // This function initialize such members. See Config.h for the details
@@ -753,6 +772,20 @@ static void setConfigs() {
   if (!ctx.arg.memoryExport.has_value() && !ctx.arg.memoryImport.has_value()) {
     ctx.arg.memoryExport = memoryName;
   }
+
+  // -z stable-layout decides addresses, which some outputs leave open, and
+  // works on merged segments.  It also needs more memory, which a given size
+  // may not have, and ends the data at the end of a page, so that the heap is
+  // empty until the memory grows.
+  if (ctx.isPic || ctx.arg.relocatable)
+    disableStableLayout("relocatable or position independent output");
+  else if (ctx.arg.initialMemory != 0 || ctx.arg.maxMemory != 0)
+    disableStableLayout("--initial-memory or --max-memory");
+  else if (ctx.arg.noGrowableMemory || ctx.arg.sharedMemory)
+    disableStableLayout("--no-growable-memory or --shared-memory");
+  else if (!ctx.arg.mergeDataSegments)
+    disableStableLayout("--no-merge-data-segments");
+
   if (ctx.arg.cooperativeThreading) {
     if (ctx.arg.sharedMemory)
       error("--cooperative-threading is incompatible with --shared-memory");
@@ -1015,6 +1048,10 @@ static void createOptionalSymbols() {
     ctx.sym.dataEnd = symtab->addOptionalDataSymbol("__data_end");
     ctx.sym.rodataStart = symtab->addOptionalDataSymbol("__rodata_start");
     ctx.sym.rodataEnd = symtab->addOptionalDataSymbol("__rodata_end");
+    // These two describe a single region of read-only data.  -z stable-layout
+    // would place writable data inside it.
+    if (ctx.sym.rodataStart || ctx.sym.rodataEnd)
+      disableStableLayout("__rodata_start or __rodata_end");
   }
 
   if (!ctx.isPic) {
@@ -1281,7 +1318,9 @@ static void splitSections() {
 
 static bool isKnownZFlag(StringRef s) {
   // For now, we only support a very limited set of -z flags
-  return s.starts_with("stack-size=") || s.starts_with("muldefs");
+  return s.starts_with("stack-size=") || s.starts_with("muldefs") ||
+         s == "stable-layout" || s.starts_with("stable-layout=") ||
+         s == "nostable-layout";
 }
 
 // Report a warning for an unknown -z option.
@@ -1523,6 +1562,15 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
 
   if (errorCount())
     return;
+
+  // The names must be spelled as on the command line, so tell which ones were
+  // not found.
+  if (ctx.arg.stableLayout)
+    for (StringRef name : ctx.arg.stableLayoutArchives)
+      if (llvm::none_of(ctx.objectFiles, [&](const ObjFile *file) {
+            return file->archiveName == name;
+          }))
+        log("-z stable-layout=" + name + ": no member of this archive is used");
 
   // Write the result to the file.
   writeResult();

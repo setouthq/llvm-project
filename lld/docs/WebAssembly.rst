@@ -61,6 +61,29 @@ WebAssembly-specific options:
 
   Place stack at start of linear memory rather than after data.
 
+.. option:: -z stable-layout, -z stable-layout=<archive>, -z nostable-layout
+
+  Lay out data and the function table so that a small change to the program
+  changes few addresses and few function table entries, and so leaves most
+  functions of the output as they were.  This is for unoptimized builds that are
+  linked again and again.  The files that are expected to change are the objects
+  given directly to the linker and the archives named with the second form, which
+  can be repeated and also turns the option on.  The name must be spelled as it is
+  where the archive is given.  ``-z nostable-layout`` undoes what comes before it.
+
+  The data and the table entries of the named archives are placed behind those of
+  all other files, and those of the objects behind them, with a gap between the
+  files.  The size of the table is rounded up to a multiple of 256 entries, and the
+  end of the data to a multiple of 64 KiB.  The program needs a little more memory.
+  The output depends only on the inputs and the options.
+
+  The option has no effect with ``-shared``, ``-pie``, ``--relocatable``,
+  ``--initial-memory``, ``--max-memory``, ``--no-growable-memory``,
+  ``--shared-memory`` and ``--no-merge-data-segments``.  It also has none if the
+  program uses ``__rodata_start`` or ``__rodata_end`` or one of them is exported,
+  which ``--export-all`` does.  ``--verbose`` tells when the option has no effect,
+  and which named archives were not found.
+
 .. option:: --compress-relocations
 
   Relocation targets in the code section are 5-bytes wide in order to

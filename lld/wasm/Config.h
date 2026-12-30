@@ -9,6 +9,7 @@
 #ifndef LLD_WASM_CONFIG_H
 #define LLD_WASM_CONFIG_H
 
+#include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/StringSet.h"
@@ -84,6 +85,9 @@ struct Config {
   bool stripAll;
   bool stripDebug;
   bool stackFirst;
+  // -z stable-layout: lay out data and the function table so that a change to
+  // one of the files that are expected to change moves little else.
+  bool stableLayout = false;
   // Static linking is currently the default under WebAssembly.  This may
   // change as some point in the future if dynamic linking becomes more widely
   // used.
@@ -129,6 +133,8 @@ struct Config {
   llvm::StringSet<> allowUndefinedSymbols;
   llvm::StringSet<> exportedSymbols;
   std::vector<llvm::StringRef> requiredExports;
+  // -z stable-layout=<archive>: archives that are expected to change.
+  llvm::SetVector<llvm::StringRef> stableLayoutArchives;
   llvm::SmallVector<llvm::StringRef, 0> searchPaths;
   llvm::SmallVector<llvm::StringRef, 0> rpath;
   llvm::CachePruningPolicy thinLTOCachePolicy;
