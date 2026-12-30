@@ -69,6 +69,7 @@ void Ctx::reset() {
   isPic = false;
   legacyFunctionTable = false;
   emitBssSegments = false;
+  accessesFunctionTable = false;
   sym = WasmSym{};
 }
 

@@ -285,6 +285,11 @@ struct Ctx {
   // this is not necessary.
   bool emitBssSegments = false;
 
+  // True if a linked function accesses the indirect function table with an
+  // instruction other than an indirect call, so that it can see the table's
+  // size or its null entries.  Set by scanRelocations.
+  bool accessesFunctionTable = false;
+
   // A tuple of (reference, extractedFile, sym). Used by --why-extract=.
   llvm::SmallVector<std::tuple<std::string, const InputFile *, const Symbol &>,
                     0>

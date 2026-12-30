@@ -73,16 +73,22 @@ WebAssembly-specific options:
 
   The data and the table entries of the named archives are placed behind those of
   all other files, and those of the objects behind them, with a gap between the
-  files.  The size of the table is rounded up to a multiple of 256 entries, and the
-  end of the data to a multiple of 64 KiB.  The program needs a little more memory.
-  The output depends only on the inputs and the options.
+  files.  The end of the data is rounded up to a multiple of 64 KiB.  The program
+  needs a little more memory.  The output depends only on the inputs and the
+  options.
+
+  The size of the table is rounded up to a multiple of 256 entries, unless a
+  function of the output uses the table in an instruction other than an indirect
+  call, such as ``table.size`` or ``table.get``.  The additional entries are null.
+  They can be seen from outside if the table is exported.
 
   The option has no effect with ``-shared``, ``-pie``, ``--relocatable``,
   ``--initial-memory``, ``--max-memory``, ``--no-growable-memory``,
   ``--shared-memory`` and ``--no-merge-data-segments``.  It also has none if the
   program uses ``__rodata_start`` or ``__rodata_end`` or one of them is exported,
   which ``--export-all`` does.  ``--verbose`` tells when the option has no effect,
-  and which named archives were not found.
+  when the size of the table is not rounded up, and which named archives were not
+  found.
 
 .. option:: --compress-relocations
 

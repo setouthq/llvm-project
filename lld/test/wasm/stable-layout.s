@@ -7,6 +7,7 @@
 # RUN: llvm-mc -filetype=obj -triple=wasm32-unknown-unknown other.s -o other.o
 # RUN: llvm-mc -filetype=obj -triple=wasm32-unknown-unknown work.s -o work.o
 # RUN: llvm-mc -filetype=obj -triple=wasm32-unknown-unknown lib.s -o lib.o
+# RUN: llvm-mc -filetype=obj -triple=wasm32-unknown-unknown -mattr=+reference-types tables.s -o tables.o
 # RUN: llvm-ar rcs work.a work.o
 # RUN: llvm-ar rcs lib.a lib.o
 
@@ -28,6 +29,32 @@
 ## An archive that is not named is placed with the other files, without a gap.
 # RUN: wasm-ld -z stable-layout -o unnamed.wasm main.o other.o work.a lib.a
 # RUN: llvm-objdump -d --no-show-raw-insn --no-leading-addr unnamed.wasm | FileCheck %s --check-prefix=UNNAMED
+
+## Indirect calls and instructions for other tables do not see the size of the
+## function table, so it has room.  The function "size" is not linked here.
+# RUN: wasm-ld --verbose -z stable-layout -o calls.wasm main.o other.o work.a lib.a tables.o --export=calls 2>&1 | FileCheck %s --check-prefix=ROOM
+# RUN: obj2yaml calls.wasm | FileCheck %s --check-prefix=CALLS
+#   ROOM-NOT: is not rounded up
+#      CALLS:   - Type:            TABLE
+#      CALLS:         ElemType:        FUNCREF
+# CALLS-NEXT:         Limits:
+# CALLS-NEXT:           Flags:           [ HAS_MAX ]
+# CALLS-NEXT:           Minimum:         0x100
+# CALLS-NEXT:           Maximum:         0x100
+
+## table.size does see it, so the table has the size that it has without the
+## option.  Its entries are still in the new order.
+# RUN: wasm-ld --verbose -z stable-layout -o size.wasm main.o other.o work.a lib.a tables.o --export=calls --export=size 2>&1 | FileCheck %s --check-prefix=NO-ROOM
+# RUN: obj2yaml size.wasm | FileCheck %s --check-prefix=SIZE
+#    NO-ROOM: -z stable-layout: the size of the function table is not rounded up because table instructions use it
+#       SIZE:   - Type:            TABLE
+#       SIZE:         ElemType:        FUNCREF
+#  SIZE-NEXT:         Limits:
+#  SIZE-NEXT:           Flags:           [ HAS_MAX ]
+#  SIZE-NEXT:           Minimum:         0x5
+#  SIZE-NEXT:           Maximum:         0x5
+#       SIZE:   - Type:            ELEM
+#       SIZE:         Functions:       [ 2, 3, 0, 1 ]
 
 ## The option can be repeated.  A name that is not in the link is reported with
 ## --verbose.  The outputs that are compared have one name, because it is part of
@@ -332,3 +359,24 @@ lib_data:
 lib_zero:
   .int32 0
   .size lib_zero, 4
+
+#--- tables.s
+.tabletype __indirect_function_table, funcref
+.tabletype other_table, externref
+other_table:
+
+.globl calls
+calls:
+  .functype calls () -> ()
+  i32.const 0
+  call_indirect __indirect_function_table, () -> ()
+  table.size other_table
+  drop
+  end_function
+
+.globl size
+size:
+  .functype size () -> ()
+  table.size __indirect_function_table
+  drop
+  end_function

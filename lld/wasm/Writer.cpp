@@ -1033,8 +1033,15 @@ static void finalizeIndirectFunctionTable() {
 
   uint32_t tableSize = ctx.arg.tableBase + out.elemSec->numEntries();
   // The spare entries are null, so calling one traps, as it does without them.
-  if (ctx.arg.stableLayout && ctx.sym.indirectFunctionTable->isDefined())
-    tableSize = alignTo(tableSize, stableTableAlignment);
+  // Instructions such as table.size and table.get can tell the difference.  If
+  // the program has one for this table it gets no spare entries.
+  if (ctx.arg.stableLayout && ctx.sym.indirectFunctionTable->isDefined()) {
+    if (ctx.accessesFunctionTable)
+      log("-z stable-layout: the size of the function table is not rounded up "
+          "because table instructions use it");
+    else
+      tableSize = alignTo(tableSize, stableTableAlignment);
+  }
   WasmLimits limits = {0, tableSize, 0, 0};
   if (ctx.sym.indirectFunctionTable->isDefined() && !ctx.arg.growableTable) {
     limits.Flags |= WASM_LIMITS_FLAG_HAS_MAX;

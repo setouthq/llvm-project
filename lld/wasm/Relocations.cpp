@@ -160,13 +160,24 @@ void reportNonTLSRelocations(ArrayRef<NonTLSRelocation> nonTLS) {
   }
 }
 
+// Whether relocs[i], which is a R_WASM_TABLE_NUMBER_LEB, belongs to an indirect
+// call.  There the table directly follows the type, which has a relocation of
+// its own and is padded to five bytes.  In all other instructions that name a
+// table there is an opcode or another table in front of it.
+static bool isTableOfIndirectCall(ArrayRef<WasmRelocation> relocs, size_t i) {
+  return i != 0 && relocs[i - 1].Type == R_WASM_TYPE_INDEX_LEB &&
+         relocs[i - 1].Offset + 5 == relocs[i].Offset;
+}
+
 void scanRelocations(InputChunk *chunk,
                      SmallVectorImpl<NonTLSRelocation> &nonTLS) {
   if (!chunk->live)
     return;
   ObjFile *file = chunk->file;
   ArrayRef<WasmSignature> types = file->getWasmObj()->types();
-  for (const WasmRelocation &reloc : chunk->getRelocations()) {
+  ArrayRef<WasmRelocation> relocs = chunk->getRelocations();
+  for (size_t i = 0; i < relocs.size(); ++i) {
+    const WasmRelocation &reloc = relocs[i];
     if (reloc.Type == R_WASM_TYPE_INDEX_LEB) {
       // Mark target type as live
       file->typeMap[reloc.Index] =
@@ -193,6 +204,11 @@ void scanRelocations(InputChunk *chunk,
     case R_WASM_GLOBAL_INDEX_I32:
       if (!isa<GlobalSymbol>(sym))
         addGOTEntry(sym);
+      break;
+    case R_WASM_TABLE_NUMBER_LEB:
+      if (sym == ctx.sym.indirectFunctionTable &&
+          !isTableOfIndirectCall(relocs, i))
+        ctx.accessesFunctionTable = true;
       break;
     case R_WASM_MEMORY_ADDR_TLS_SLEB:
     case R_WASM_MEMORY_ADDR_TLS_SLEB64:
