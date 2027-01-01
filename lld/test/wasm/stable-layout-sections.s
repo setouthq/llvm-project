@@ -26,8 +26,8 @@
 # RUN: obj2yaml stack-last.wasm | FileCheck %s --check-prefix=STACK-LAST
 
 ## The data ends at 0xfffe080c here.  At the next multiple of 64 KiB the stack
-## would end, and the heap begin, behind the last address.  So the data ends where
-## it does without the option.
+## would end, and the heap begin, behind the last address.  So the end of the data
+## is not rounded up.
 # RUN: wasm-ld -z stable-layout --no-stack-first --global-base=4294836224 -o high.wasm main.o lib.a --export=__data_end --export=__heap_base
 # RUN: obj2yaml high.wasm | FileCheck %s --check-prefix=HIGH
 
