@@ -25,13 +25,21 @@
 # RUN: wasm-ld -z stable-layout --no-stack-first -o stack-last.wasm main.o lib.a --export=__data_end --export=__heap_base
 # RUN: obj2yaml stack-last.wasm | FileCheck %s --check-prefix=STACK-LAST
 
+## The data ends at 0xfffe080c here.  At the next multiple of 64 KiB the stack
+## would end, and the heap begin, behind the last address.  So the data ends where
+## it does without the option.
+# RUN: wasm-ld -z stable-layout --no-stack-first --global-base=4294836224 -o high.wasm main.o lib.a --export=__data_end --export=__heap_base
+# RUN: obj2yaml high.wasm | FileCheck %s --check-prefix=HIGH
+
 #      NORMAL:   - Type:            DATA{{$}}
 # NORMAL-NEXT:     Segments:
 #      NORMAL:           Value:           65536
 # NORMAL-NEXT:         Content:         74776F006F6E650074687265650000004500000055000000
 #      NORMAL:           Value:           65560
+# NORMAL-NEXT:         Content:         '4600000056000000'
+#      NORMAL:           Value:           65568
 # NORMAL-NEXT:         Content:         '11000000220000003300000051000000'
-#      NORMAL:           Value:           65576
+#      NORMAL:           Value:           65584
 # NORMAL-NEXT:         Content:         '4400000054000000'
 #  NORMAL-NOT:           Value:
 
@@ -43,9 +51,12 @@
 # STABLE-NEXT:         Content:         74776F00746872656500000055000000
 #      STABLE:           Value:           65552
 # STABLE-NEXT:         Content:         '51000000'
-## The named section is in one piece.
+## The named sections are in one piece and in the order of the link.  A name that
+## only begins like .rodata is one of them.
 #      STABLE:           Value:           65556
-# STABLE-NEXT:         Content:         '5400000044000000'
+# STABLE-NEXT:         Content:         '4600000056000000'
+#      STABLE:           Value:           65564
+# STABLE-NEXT:         Content:         '4400000054000000'
 #      STABLE:           Value:           66560
 # STABLE-NEXT:         Content:         74776F006F6E650045000000
 #      STABLE:           Value:           67584
@@ -65,9 +76,9 @@
 #    DIS-NEXT:   drop
 #    DIS-NEXT:   i32.const 67592
 #    DIS-NEXT:   drop
-#    DIS-NEXT:   i32.const 65556
-#    DIS-NEXT:   drop
 #    DIS-NEXT:   i32.const 65564
+#    DIS-NEXT:   drop
+#    DIS-NEXT:   i32.const 65572
 #    DIS-NEXT:   drop
 #    DIS-NEXT:   i32.const 66568
 #    DIS-NEXT:   drop
@@ -86,7 +97,8 @@
 #      MAP:   10000 {{.*}} 10 .rodata{{$}}
 #      MAP:   10010 {{.*}} 4 .data{{$}}
 #      MAP:   10010 {{.*}} lib_data{{$}}
-#      MAP:   10014 {{.*}} 8 named{{$}}
+#      MAP:   10014 {{.*}} 8 .rodata_x{{$}}
+#      MAP:   1001c {{.*}} 8 named{{$}}
 #      MAP:   10400 {{.*}} c .rodata{{$}}
 #      MAP:   10800 {{.*}} c .data{{$}}
 #      MAP:   10800 {{.*}} main_data{{$}}
@@ -99,6 +111,8 @@
 #      LIB-FIRST:           Value:           65552
 # LIB-FIRST-NEXT:         Content:         '510000005200000053000000'
 #      LIB-FIRST:           Value:           65564
+# LIB-FIRST-NEXT:         Content:         '5600000046000000'
+#      LIB-FIRST:           Value:           65572
 # LIB-FIRST-NEXT:         Content:         '5400000044000000'
 #      LIB-FIRST:           Value:           66560
 #      LIB-FIRST:           Value:           67584
@@ -115,9 +129,17 @@
 #      STACK-LAST:           Value:           1024
 #      STACK-LAST:           Value:           1040
 #      STACK-LAST:           Value:           1044
+#      STACK-LAST:           Value:           1052
 #      STACK-LAST:           Value:           2048
 #      STACK-LAST:           Value:           3072
 #  STACK-LAST-NOT:           Value:
+
+## The same three, as signed numbers: 0xffff0810, 0xfffe080c and 0xffff0810.
+#      HIGH:   - Type:            GLOBAL
+#      HIGH:           Value:           -63472
+#      HIGH:           Value:           -129012
+#      HIGH:           Value:           -63472
+#      HIGH:   - Type:            EXPORT
 
 #--- main.s
 .functype lib_func () -> ()
@@ -187,6 +209,12 @@ main_named:
   .int32 0x44
   .size main_named, 4
 
+.section .rodata_x,"R",@
+.p2align 2
+main_rodata_x:
+  .int32 0x46
+  .size main_rodata_x, 4
+
 #--- lib.s
 .globl lib_func
 lib_func:
@@ -244,3 +272,9 @@ lib_table:
 lib_named:
   .int32 0x54
   .size lib_named, 4
+
+.section .rodata_x,"R",@
+.p2align 2
+lib_rodata_x:
+  .int32 0x56
+  .size lib_rodata_x, 4

@@ -65,34 +65,41 @@ WebAssembly-specific options:
 
   Lay out data and the function table so that a small change to the program
   changes few addresses and few function table entries, and so leaves most
-  functions of the output as they were.  This is for unoptimized builds that are
-  linked again and again.  The files that are expected to change are the objects
-  given directly to the linker and the archives named with the second form, which
-  can be repeated and also turns the option on.  The name must be spelled as it is
-  where the archive is given.  ``-z nostable-layout`` undoes what comes before it.
+  functions of the output as they were.  The numbers of functions, which direct
+  calls contain, are not kept.  This is for unoptimized builds that are linked
+  again and again.  The files that are expected to change are the objects given
+  directly to the linker and the archives named with the second form, which can
+  be repeated and also turns the option on.  The name must be spelled as it is
+  where the archive is given; for a library given with ``-l`` it is the path at
+  which the library was found.  ``-z nostable-layout`` undoes what comes before
+  it.
 
-  The data and the table entries of the named archives are placed behind those of
-  all other files, and those of the objects behind them, with a gap between the
-  files.  The end of the data is rounded up to a multiple of 64 KiB.  The program
-  needs a little more memory.  The output depends only on the inputs and the
-  options.
+  The data of the named archives is placed behind that of all other files, and
+  that of the objects behind it, with a gap between the files.  Thread-local
+  data stays in one piece.  So does each section with a name of its own, whose
+  parts stay in the order of the link.  The end of the data is rounded up to a
+  multiple of 64 KiB if the address space has room for that.  The program needs
+  a little more memory.  The function table entries of the files follow the same
+  order, without gaps; the room is at the end of the table.  The output depends
+  only on the inputs and the options.
 
   Each of these objects, and each of the named archives, has up to three data
   segments of its own.  A program with tens of thousands of such objects can
   exceed the number of data segments that an engine accepts.
 
-  The size of the table is rounded up to a multiple of 256 entries, unless a
-  function of the output uses the table in an instruction other than an indirect
-  call, such as ``table.size`` or ``table.get``.  The additional entries are null.
-  They can be seen from outside if the table is exported.
+  The size of the table, unless it is imported, is rounded up to a multiple of
+  256 entries.  It is not if a function of the output uses the table in an
+  instruction other than an indirect call, such as ``table.size`` or
+  ``table.get``.  The additional entries are null.  They can be seen from
+  outside if the table is exported.
 
   The option has no effect with ``-shared``, ``-pie``, ``--relocatable``,
   ``--initial-memory``, ``--max-memory``, ``--no-growable-memory``,
-  ``--shared-memory`` and ``--no-merge-data-segments``.  It also has none if the
-  program uses ``__rodata_start`` or ``__rodata_end`` or one of them is exported,
-  which ``--export-all`` does.  ``--verbose`` tells when the option has no effect,
-  when the size of the table is not rounded up, and which named archives were not
-  found.
+  ``--shared-memory``, ``--import-memory`` and ``--no-merge-data-segments``.  It
+  also has none if the program uses ``__rodata_start`` or ``__rodata_end`` or
+  one of them is exported, which ``--export-all`` does.  ``--verbose`` tells
+  when the option has no effect, when an instruction keeps the size of the table
+  from being rounded up, and which named archives were not found.
 
 .. option:: --compress-relocations
 

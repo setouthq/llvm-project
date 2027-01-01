@@ -347,13 +347,16 @@ static uint32_t getStableLayoutGroup(const ObjFile *file) {
 
 // The order in which files get their data addresses and function table entries.
 // This is the order of the link except with -z stable-layout.  The order of the
-// link itself must not change: it decides which definition of a symbol is used
-// and in which order constructors run.
+// link itself must not change: it decides which definition of a symbol is used,
+// in which order constructors run and what is first in a named section.
 static SmallVector<ObjFile *, 0> getLayoutOrder() {
-  SmallVector<ObjFile *, 0> files = ctx.objectFiles;
-  llvm::stable_sort(files, [](const ObjFile *a, const ObjFile *b) {
-    return getStableLayoutGroup(a) < getStableLayoutGroup(b);
-  });
+  if (!ctx.arg.stableLayout)
+    return ctx.objectFiles;
+  SmallVector<ObjFile *, 0> files;
+  for (uint32_t group = 0; group <= 2; ++group)
+    for (ObjFile *file : ctx.objectFiles)
+      if (getStableLayoutGroup(file) == group)
+        files.push_back(file);
   return files;
 }
 
@@ -486,8 +489,21 @@ void Writer::layoutMemory() {
     memoryPtr += 4;
   }
 
-  if (ctx.arg.stableLayout)
-    memoryPtr = alignTo(memoryPtr, stableDataEndAlignment);
+  uint64_t maxMemorySetting = 1ULL << 32;
+  if (ctx.arg.is64.value_or(false)) {
+    // TODO: Update once we decide on a reasonable limit here:
+    // https://github.com/WebAssembly/memory64/issues/33
+    maxMemorySetting = 1ULL << 34;
+  }
+
+  // Round the end of the data up, but not if that alone would put the end, the
+  // stack or the heap behind the last address.
+  if (ctx.arg.stableLayout) {
+    uint64_t end = alignTo(memoryPtr, stableDataEndAlignment);
+    uint64_t stackSize = ctx.arg.stackFirst ? 0 : ctx.arg.zStackSize;
+    if (end + stackSize + ctx.arg.initialHeap < maxMemorySetting)
+      memoryPtr = end;
+  }
 
   if (ctx.sym.dataEnd)
     ctx.sym.dataEnd->setVA(memoryPtr);
@@ -509,13 +525,6 @@ void Writer::layoutMemory() {
     memoryPtr = alignTo(memoryPtr, heapAlignment);
     log("mem: heap base   = " + Twine(memoryPtr));
     ctx.sym.heapBase->setVA(memoryPtr);
-  }
-
-  uint64_t maxMemorySetting = 1ULL << 32;
-  if (ctx.arg.is64.value_or(false)) {
-    // TODO: Update once we decide on a reasonable limit here:
-    // https://github.com/WebAssembly/memory64/issues/33
-    maxMemorySetting = 1ULL << 34;
   }
 
   if (ctx.arg.initialHeap != 0) {
@@ -1036,11 +1045,12 @@ static void finalizeIndirectFunctionTable() {
   // Instructions such as table.size and table.get can tell the difference.  If
   // the program has one for this table it gets no spare entries.
   if (ctx.arg.stableLayout && ctx.sym.indirectFunctionTable->isDefined()) {
+    uint64_t rounded = alignTo(uint64_t(tableSize), stableTableAlignment);
     if (ctx.accessesFunctionTable)
       log("-z stable-layout: the size of the function table is not rounded up "
           "because table instructions use it");
-    else
-      tableSize = alignTo(tableSize, stableTableAlignment);
+    else if (rounded <= UINT32_MAX)
+      tableSize = rounded;
   }
   WasmLimits limits = {0, tableSize, 0, 0};
   if (ctx.sym.indirectFunctionTable->isDefined() && !ctx.arg.growableTable) {
@@ -1128,10 +1138,17 @@ static StringRef getOutputDataSegmentName(const InputChunk &seg) {
 
 // Whether -z stable-layout may give each file an output segment of this name.
 // The segments left out must stay in one piece: TLS data is addressed relative
-// to one base, and __start_/__stop_ symbols describe a single segment.
+// to one base, and a program can go through a named segment, for example from
+// its __start_ to its __stop_ symbol.  That includes names such as .rodata_x.
 static bool canSplitByFile(StringRef name) {
-  return name.starts_with(".rodata") || name.starts_with(".data") ||
-         name.starts_with(".bss");
+  return name == ".rodata" || name == ".data" || name == ".bss";
+}
+
+// Whether the inputs of this output segment stay in the order of the link with
+// -z stable-layout, because a program can see the order.  TLS data is found by
+// its offsets, which functions contain, so it is in the order of the layout.
+static bool keepsLinkOrder(StringRef name) {
+  return ctx.arg.stableLayout && !canSplitByFile(name) && name != ".tdata";
 }
 
 OutputSegment *Writer::createOutputSegment(StringRef name) {
@@ -1158,6 +1175,20 @@ void Writer::createOutputSegments() {
   using SegmentMap = llvm::SmallDenseMap<StringRef, OutputSegment *>;
   llvm::StringMap<SegmentMap> archiveSegments;
 
+  if (ctx.arg.stableLayout) {
+    for (ObjFile *file : ctx.objectFiles) {
+      for (InputChunk *segment : file->segments) {
+        StringRef name = getOutputDataSegmentName(*segment);
+        if (!segment->live || !keepsLinkOrder(name))
+          continue;
+        OutputSegment *&s = segmentMap[name];
+        if (!s)
+          s = createOutputSegment(name);
+        s->addInputSegment(segment);
+      }
+    }
+  }
+
   for (ObjFile *file : getLayoutOrder()) {
     SegmentMap objectSegments;
     SegmentMap *ownSegments = nullptr;
@@ -1171,6 +1202,8 @@ void Writer::createOutputSegments() {
       if (!segment->live)
         continue;
       StringRef name = getOutputDataSegmentName(*segment);
+      if (keepsLinkOrder(name))
+        continue; // added above
       OutputSegment *s = nullptr;
       // When running in relocatable mode we can't merge segments that are part
       // of comdat groups since the ultimate linker needs to be able exclude or

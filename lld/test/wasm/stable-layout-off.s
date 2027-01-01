@@ -33,6 +33,11 @@
 # RUN: wasm-ld --max-memory=131072 main.o -o on/max -z stable-layout
 # RUN: cmp off/max on/max
 
+## The memory comes from outside and may have a given size too.
+# RUN: wasm-ld --import-memory main.o -o off/import
+# RUN: wasm-ld --import-memory main.o -o on/import -z stable-layout
+# RUN: cmp off/import on/import
+
 ## The memory cannot grow, so a heap that begins at the end of a page would stay
 ## empty.
 # RUN: wasm-ld --no-growable-memory main.o -o off/fixed
@@ -68,6 +73,11 @@
 
 # RUN: wasm-ld main.o -o %t/unknown -z stable-layouts 2>&1 | FileCheck %s
 # CHECK: warning: unknown -z value: stable-layouts
+
+## The form with a name needs one.  Without it the option stays off.
+# RUN: wasm-ld main.o -o on/exe -z stable-layout= 2>&1 | FileCheck %s --check-prefix=EMPTY
+# RUN: cmp off/exe on/exe
+# EMPTY: warning: unknown -z value: stable-layout={{$}}
 
 #--- main.s
 .functype weak_func () -> ()

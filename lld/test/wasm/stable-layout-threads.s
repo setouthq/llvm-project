@@ -16,10 +16,6 @@
 # RUN: obj2yaml stable.wasm | FileCheck %s --check-prefixes=IMPORTS,STABLE
 # RUN: llvm-objdump -d --no-show-raw-insn --no-leading-addr stable.wasm | FileCheck %s --check-prefixes=DIS,INIT
 
-## With an imported memory the .bss segments are filled at the start.
-# RUN: wasm-ld --cooperative-threading --import-memory -z stable-layout -o import.wasm main.o context.o lib.a
-# RUN: llvm-objdump -d --no-show-raw-insn --no-leading-addr import.wasm | FileCheck %s --check-prefix=FILL
-
 ## The functions that access the thread context are the first imports.
 # IMPORTS-NORMAL: - Type:            IMPORT
 # IMPORTS-NORMAL:       Field:           __wasm_set_tls_base
@@ -103,24 +99,6 @@
 #    DIS-NEXT:   drop
 #    DIS-NEXT:   i32.const 0
 #    DIS-NEXT:   drop
-
-#  FILL-LABEL: <__wasm_init_memory>:
-#  FILL-EMPTY:
-#   FILL-NEXT:   i32.const 65540
-#   FILL-NEXT:   i32.const 0
-#   FILL-NEXT:   i32.const 4
-#   FILL-NEXT:   memory.fill 0
-#   FILL-NEXT:   i32.const 65544
-#   FILL-NEXT:   i32.const 65544
-#   FILL-NEXT:   call 0
-#   FILL-NEXT:   i32.const 0
-#   FILL-NEXT:   i32.const 8
-#   FILL-NEXT:   memory.init 1, 0
-#   FILL-NEXT:   i32.const 67584
-#   FILL-NEXT:   i32.const 0
-#   FILL-NEXT:   i32.const 4
-#   FILL-NEXT:   memory.fill 0
-#   FILL-NEXT:   end
 
 #--- main.s
 .functype lib_func () -> ()

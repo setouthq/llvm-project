@@ -69,6 +69,16 @@
 #   SEEN-NOT:           Minimum:         0x100
 #       SEEN:   - Type:            MEMORY
 
+## The next multiple of 256 would not fit in 32 bits, so the table keeps its size.
+## Its entries are in the new order all the same.
+# RUN: wasm-ld -z stable-layout --table-base=4294967040 -o high.wasm main.o other.o work.a lib.a
+# RUN: obj2yaml high.wasm | FileCheck %s --check-prefix=HIGH
+#       HIGH:   - Type:            TABLE
+#       HIGH:           Minimum:         0xFFFFFF04
+#  HIGH-NEXT:           Maximum:         0xFFFFFF04
+#       HIGH:   - Type:            ELEM
+#       HIGH:         Functions:       [ 2, 3, 0, 1 ]
+
 ## The option can be repeated.  A name that is not in the link is reported with
 ## --verbose.  The outputs that are compared have one name, because it is part of
 ## them.

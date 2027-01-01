@@ -598,6 +598,9 @@ static void readConfigs(opt::InputArgList &args) {
   for (auto *arg : args.filtered(OPT_z)) {
     StringRef s = arg->getValue();
     if (s.consume_front("stable-layout=")) {
+      // Without a name it is not an option, and checkZOptions has said so.
+      if (s.empty())
+        continue;
       ctx.arg.stableLayout = true;
       ctx.arg.stableLayoutArchives.insert(s);
     } else if (s == "stable-layout") {
@@ -777,9 +780,12 @@ static void setConfigs() {
   // -z stable-layout decides addresses, which some outputs leave open, and
   // works on merged segments.  It also needs more memory, which a given size
   // may not have, and ends the data at the end of a page, so that the heap is
-  // empty until the memory grows.
+  // empty until the memory grows.  An imported memory may have a size that the
+  // linker does not know.
   if (ctx.isPic || ctx.arg.relocatable)
     disableStableLayout("relocatable or position independent output");
+  else if (ctx.arg.memoryImport.has_value())
+    disableStableLayout("--import-memory");
   else if (ctx.arg.initialMemory != 0 || ctx.arg.maxMemory != 0)
     disableStableLayout("--initial-memory or --max-memory");
   else if (ctx.arg.noGrowableMemory || ctx.arg.sharedMemory)
@@ -1320,8 +1326,8 @@ static void splitSections() {
 static bool isKnownZFlag(StringRef s) {
   // For now, we only support a very limited set of -z flags
   return s.starts_with("stack-size=") || s.starts_with("muldefs") ||
-         s == "stable-layout" || s.starts_with("stable-layout=") ||
-         s == "nostable-layout";
+         s == "stable-layout" || s == "nostable-layout" ||
+         (s.starts_with("stable-layout=") && s != "stable-layout=");
 }
 
 // Report a warning for an unknown -z option.
@@ -1566,7 +1572,7 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
 
   // The names must be spelled as on the command line, so tell which ones were
   // not found.
-  if (ctx.arg.stableLayout)
+  if (ctx.arg.stableLayout && errorHandler().verbose)
     for (StringRef name : ctx.arg.stableLayoutArchives)
       if (llvm::none_of(ctx.objectFiles, [&](const ObjFile *file) {
             return file->archiveName == name;
